@@ -1,0 +1,30 @@
+{
+  "manifest_version": 3,
+  "name": "IDM Light Integration",
+  "version": "1.0.0",
+  "description": "Send browser downloads to the IDM Light download manager.",
+  "permissions": [
+    "downloads",
+    "contextMenus",
+    "cookies",
+    "storage"
+  ],
+  "host_permissions": [
+    "<all_urls>"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "IDM Light",
+    "default_icon": {
+      "32": "icons/32.png",
+      "128": "icons/128.png"
+    }
+  },
+  "icons": {
+    "32": "icons/32.png",
+    "128": "icons/128.png"
+  }
+}

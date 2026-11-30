@@ -1,0 +1,44 @@
+[package]
+name = "idm-light"
+version = "1.0.0"
+description = "Lightweight segmented download manager"
+edition = "2021"
+
+[lib]
+name = "idm_light_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["tray-icon"] }
+tauri-plugin-opener = "2"
+tauri-plugin-notification = "2"
+tauri-plugin-single-instance = "2"
+tauri-plugin-autostart = "2"
+arboard = { version = "3", default-features = false }
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "fs", "io-util", "sync", "time", "net"] }
+tokio-util = "0.7"
+# native-tls = Windows SChannel: no bundled TLS stack, smaller binary.
+# No http2 on purpose: each segment must get its own TCP connection.
+reqwest = { version = "0.12", default-features = false, features = ["native-tls", "stream"] }
+futures-util = "0.3"
+uuid = { version = "1", features = ["v4"] }
+percent-encoding = "2"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_System_IO", "Win32_System_Ioctl", "Win32_System_DataExchange"] }
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
+
+[dev-dependencies]
+tokio = { version = "1", features = ["net", "rt-multi-thread", "macros", "io-util", "time"] }

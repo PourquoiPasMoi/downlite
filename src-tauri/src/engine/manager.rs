@@ -1,0 +1,693 @@
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use chrono::{Datelike, Local};
+use reqwest::Client;
+use tokio_util::sync::CancellationToken;
+
+use super::limiter::Limiter;
+use super::model::{DownloadRecord, DownloadView, ProbeInfo, SegmentView, Settings, Status};
+use super::probe::probe;
+use super::store;
+use super::util::{category_for, now_ms, sanitize_filename, unique_name};
+use super::worker;
+
+const USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 \
+(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+
+/// How the engine reports back to the host (UI, tray, notifications).
+/// Only `updated` is required; a plain closure works for tests.
+pub trait EngineEvents: Send + Sync + 'static {
+    /// Full list, at most every 500 ms, whenever something changed.
+    fn updated(&self, list: Vec<DownloadView>);
+    fn finished(&self, _download: &DownloadView) {}
+    fn failed(&self, _download: &DownloadView) {}
+    /// A scheduled run has nothing left to do; `action` is the configured
+    /// on-complete action (none | exit | sleep | shutdown).
+    fn schedule_done(&self, _action: &str) {}
+}
+
+impl<F: Fn(Vec<DownloadView>) + Send + Sync + 'static> EngineEvents for F {
+    fn updated(&self, list: Vec<DownloadView>) {
+        self(list)
+    }
+}
+
+/// One download plus its runtime state.
+pub(crate) struct Job {
+    pub rec: Mutex<DownloadRecord>,
+    pub cancel: Mutex<Option<CancellationToken>>,
+    pub conns: AtomicUsize,
+    speed: Mutex<SpeedMeter>,
+}
+
+struct SpeedMeter {
+    last_bytes: u64,
+    last_at: Instant,
+    value: f64,
+}
+
+impl Job {
+    fn new(rec: DownloadRecord) -> Arc<Self> {
+        let bytes = rec.downloaded();
+        Arc::new(Self {
+            rec: Mutex::new(rec),
+            cancel: Mutex::new(None),
+            conns: AtomicUsize::new(0),
+            speed: Mutex::new(SpeedMeter { last_bytes: bytes, last_at: Instant::now(), value: 0.0 }),
+        })
+    }
+}
+
+#[derive(Default)]
+struct SchedulerState {
+    /// "YYYY-MM-DD HH:MM" of the last start / stop trigger, so each fires once.
+    last_start: String,
+    last_stop: String,
+    /// A run started by the scheduler is in progress.
+    running: bool,
+}
+
+pub struct DownloadManager {
+    events: Box<dyn EngineEvents>,
+    pub(crate) client: Client,
+    records_path: PathBuf,
+    settings_path: PathBuf,
+    jobs: Mutex<HashMap<String, Arc<Job>>>,
+    settings: Mutex<Settings>,
+    pub(crate) limiter: Limiter,
+    dirty: AtomicBool,
+    scheduler: Mutex<SchedulerState>,
+}
+
+impl DownloadManager {
+    pub fn new(
+        events: Box<dyn EngineEvents>,
+        data_dir: PathBuf,
+        default_download_dir: PathBuf,
+    ) -> Arc<Self> {
+        let records_path = data_dir.join("downloads.json");
+        let settings_path = data_dir.join("settings.json");
+
+        let mut settings: Settings = store::load(&settings_path).unwrap_or_default();
+        if settings.download_dir.trim().is_empty() {
+            settings.download_dir = default_download_dir.to_string_lossy().to_string();
+        }
+        clamp_settings(&mut settings);
+
+        let records: Vec<DownloadRecord> = store::load(&records_path).unwrap_or_default();
+        let mut jobs = HashMap::new();
+        for mut rec in records {
+            // Nothing survives a restart as "running".
+            if rec.status.is_active() || rec.status == Status::Queued {
+                rec.status = Status::Paused;
+            }
+            jobs.insert(rec.id.clone(), Job::new(rec));
+        }
+
+        let client = Client::builder()
+            .user_agent(USER_AGENT)
+            .connect_timeout(Duration::from_secs(20))
+            .build()
+            .expect("failed to build HTTP client");
+
+        let limiter = Limiter::new(settings.speed_limit_kbps * 1024);
+        let mgr = Arc::new(Self {
+            events,
+            client,
+            records_path,
+            settings_path,
+            jobs: Mutex::new(jobs),
+            settings: Mutex::new(settings),
+            limiter,
+            dirty: AtomicBool::new(true),
+            scheduler: Mutex::new(SchedulerState::default()),
+        });
+        mgr.spawn_ticker();
+        mgr
+    }
+
+    // ---------- queries ----------
+
+    pub fn list(&self) -> Vec<DownloadView> {
+        let jobs: Vec<Arc<Job>> = self.jobs.lock().unwrap().values().cloned().collect();
+        let mut views: Vec<DownloadView> = jobs.iter().map(|j| view_of(j)).collect();
+        views.sort_by_key(|v| v.created_at);
+        views
+    }
+
+    /// Is this address already in the list (any state)?
+    pub fn has_url(&self, url: &str) -> bool {
+        let url = url.trim();
+        self.jobs.lock().unwrap().values().any(|j| j.rec.lock().unwrap().url == url)
+    }
+
+    pub fn get(&self, id: &str) -> Option<DownloadView> {
+        self.job(id).ok().map(|j| view_of(&j))
+    }
+
+    pub fn settings(&self) -> Settings {
+        self.settings.lock().unwrap().clone()
+    }
+
+    pub async fn probe_url(
+        &self,
+        url: &str,
+        headers: &[(String, String)],
+    ) -> Result<ProbeInfo, String> {
+        let p = probe(&self.client, url, headers).await?;
+        let dir = self.dir_for(&p.category);
+        Ok(ProbeInfo {
+            url: url.trim().to_string(),
+            final_url: p.final_url,
+            file_name: p.file_name,
+            total_size: p.total_size,
+            resumable: p.resumable,
+            content_type: p.content_type,
+            category: p.category,
+            suggested_dir: dir.to_string_lossy().to_string(),
+        })
+    }
+
+    fn dir_for(&self, category: &str) -> PathBuf {
+        let s = self.settings.lock().unwrap();
+        let base = PathBuf::from(&s.download_dir);
+        if s.categorize && category != "General" {
+            base.join(category)
+        } else {
+            base
+        }
+    }
+
+    // ---------- commands ----------
+
+    pub async fn add(
+        self: &Arc<Self>,
+        url: String,
+        file_name: Option<String>,
+        save_dir: Option<String>,
+        start: bool,
+        headers: Vec<(String, String)>,
+    ) -> Result<DownloadView, String> {
+        let p = probe(&self.client, &url, &headers).await?;
+        let name = file_name
+            .map(|n| n.trim().to_string())
+            .filter(|n| !n.is_empty())
+            .map(|n| sanitize_filename(&n))
+            .unwrap_or(p.file_name);
+        let category = category_for(&name).to_string();
+        let dir = save_dir
+            .map(|d| d.trim().to_string())
+            .filter(|d| !d.is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| self.dir_for(&category));
+
+        let job = {
+            let mut jobs = self.jobs.lock().unwrap();
+            // Names reserved by unfinished downloads in the same folder.
+            let taken: Vec<String> = jobs
+                .values()
+                .filter_map(|j| {
+                    let r = j.rec.lock().unwrap();
+                    (r.status != Status::Completed && same_dir(Path::new(&r.save_dir), &dir))
+                        .then(|| r.file_name.clone())
+                })
+                .collect();
+            let name = unique_name(&dir, &name, &taken);
+            let rec = DownloadRecord {
+                id: uuid::Uuid::new_v4().to_string(),
+                url: url.trim().to_string(),
+                headers,
+                file_name: name,
+                save_dir: dir.to_string_lossy().to_string(),
+                total_size: p.total_size,
+                resumable: p.resumable,
+                segments: Vec::new(),
+                status: if start { Status::Queued } else { Status::Paused },
+                error: None,
+                category,
+                created_at: now_ms(),
+                completed_at: None,
+            };
+            let job = Job::new(rec.clone());
+            jobs.insert(rec.id.clone(), job.clone());
+            job
+        };
+
+        self.changed();
+        self.save_records();
+        if start {
+            self.pump();
+        }
+        Ok(view_of(&job))
+    }
+
+    pub fn start(self: &Arc<Self>, id: &str) -> Result<(), String> {
+        let job = self.job(id)?;
+        {
+            let mut r = job.rec.lock().unwrap();
+            if matches!(r.status, Status::Paused | Status::Error) {
+                r.status = Status::Queued;
+                r.error = None;
+            }
+        }
+        self.changed();
+        self.pump();
+        Ok(())
+    }
+
+    pub fn pause(&self, id: &str) -> Result<(), String> {
+        let job = self.job(id)?;
+        pause_job(&job);
+        self.changed();
+        self.save_records();
+        Ok(())
+    }
+
+    pub fn start_all(self: &Arc<Self>) {
+        for job in self.all_jobs() {
+            let mut r = job.rec.lock().unwrap();
+            if matches!(r.status, Status::Paused | Status::Error) {
+                r.status = Status::Queued;
+                r.error = None;
+            }
+        }
+        self.changed();
+        self.pump();
+    }
+
+    pub fn pause_all(&self) {
+        for job in self.all_jobs() {
+            pause_job(&job);
+        }
+        self.changed();
+        self.save_records();
+    }
+
+    pub fn remove(self: &Arc<Self>, id: &str, delete_file: bool) -> Result<(), String> {
+        let job = self
+            .jobs
+            .lock()
+            .unwrap()
+            .remove(id)
+            .ok_or_else(|| "Download not found".to_string())?;
+        if let Some(t) = job.cancel.lock().unwrap().as_ref() {
+            t.cancel();
+        }
+        self.changed();
+        self.save_records();
+
+        // Files can only be deleted once the workers have released them.
+        tauri::async_runtime::spawn(async move {
+            for _ in 0..100 {
+                if job.cancel.lock().unwrap().is_none() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+            let (part, fin, completed) = {
+                let r = job.rec.lock().unwrap();
+                (r.part_path(), r.final_path(), r.status == Status::Completed)
+            };
+            let _ = std::fs::remove_file(part);
+            if delete_file && completed {
+                let _ = std::fs::remove_file(fin);
+            }
+        });
+        Ok(())
+    }
+
+    /// Throw away progress and download again from byte 0.
+    pub fn restart(self: &Arc<Self>, id: &str) -> Result<(), String> {
+        let job = self.job(id)?;
+        {
+            let mut r = job.rec.lock().unwrap();
+            if r.status.is_active() || job.cancel.lock().unwrap().is_some() {
+                return Err("Stop the download first".into());
+            }
+            let _ = std::fs::remove_file(r.part_path());
+            if r.status == Status::Completed {
+                // Keep the finished file; the new copy gets its own name.
+                let dir = PathBuf::from(&r.save_dir);
+                r.file_name = unique_name(&dir, &r.file_name.clone(), &[]);
+            }
+            r.segments.clear();
+            r.status = Status::Queued;
+            r.error = None;
+            r.completed_at = None;
+        }
+        self.changed();
+        self.save_records();
+        self.pump();
+        Ok(())
+    }
+
+    /// Remove every finished download from the list (files stay on disk).
+    pub fn remove_completed(&self) -> usize {
+        let removed = {
+            let mut jobs = self.jobs.lock().unwrap();
+            let before = jobs.len();
+            jobs.retain(|_, j| j.rec.lock().unwrap().status != Status::Completed);
+            before - jobs.len()
+        };
+        self.changed();
+        self.save_records();
+        removed
+    }
+
+    /// Replace an expired link with a fresh one and keep the progress
+    /// (IDM's "Refresh download address").
+    pub async fn update_url(&self, id: &str, url: String) -> Result<(), String> {
+        let job = self.job(id)?;
+        let (headers, total, active) = {
+            let r = job.rec.lock().unwrap();
+            (r.headers.clone(), r.total_size, r.status.is_active())
+        };
+        if active {
+            return Err("Stop the download before changing its address".into());
+        }
+        let p = probe(&self.client, &url, &headers).await?;
+        if total.is_some() && p.total_size != total {
+            return Err(format!(
+                "The new link points to a different file (size {} instead of {})",
+                p.total_size.map(|s| s.to_string()).unwrap_or("unknown".into()),
+                total.unwrap_or(0)
+            ));
+        }
+        {
+            let mut r = job.rec.lock().unwrap();
+            r.url = url.trim().to_string();
+            r.resumable = p.resumable;
+            if r.status == Status::Error {
+                r.status = Status::Paused;
+                r.error = None;
+            }
+        }
+        self.changed();
+        self.save_records();
+        Ok(())
+    }
+
+    pub fn paths(&self, id: &str) -> Result<(PathBuf, PathBuf, bool), String> {
+        let job = self.job(id)?;
+        let r = job.rec.lock().unwrap();
+        Ok((r.final_path(), PathBuf::from(&r.save_dir), r.status == Status::Completed))
+    }
+
+    pub fn update_settings(self: &Arc<Self>, mut new: Settings) -> Result<Settings, String> {
+        clamp_settings(&mut new);
+        if new.download_dir.trim().is_empty() {
+            return Err("Download folder cannot be empty".into());
+        }
+        for t in [&new.schedule.start_time, &new.schedule.stop_time] {
+            if parse_hm(t).is_none() {
+                return Err(format!("Invalid time \"{t}\", use HH:MM"));
+            }
+        }
+        self.limiter.set_rate(new.speed_limit_kbps * 1024);
+        *self.settings.lock().unwrap() = new.clone();
+        store::save(&self.settings_path, &new).map_err(|e| e.to_string())?;
+        self.pump();
+        Ok(new)
+    }
+
+    // ---------- scheduling ----------
+
+    /// Start queued downloads while there are free slots.
+    pub(crate) fn pump(self: &Arc<Self>) {
+        let max = self.settings.lock().unwrap().max_active as usize;
+        let to_start: Vec<Arc<Job>> = {
+            let jobs = self.jobs.lock().unwrap();
+            let mut active = 0usize;
+            let mut queued: Vec<(u64, Arc<Job>)> = Vec::new();
+            for j in jobs.values() {
+                let r = j.rec.lock().unwrap();
+                if r.status.is_active() {
+                    active += 1;
+                } else if r.status == Status::Queued {
+                    queued.push((r.created_at, j.clone()));
+                }
+            }
+            queued.sort_by_key(|(t, _)| *t);
+            let mut picked = Vec::new();
+            for (_, j) in queued {
+                if active >= max {
+                    break;
+                }
+                j.rec.lock().unwrap().status = Status::Connecting;
+                active += 1;
+                picked.push(j);
+            }
+            picked
+        };
+        for job in to_start {
+            let mgr = self.clone();
+            tauri::async_runtime::spawn(async move { mgr.run(job).await });
+        }
+    }
+
+    async fn run(self: Arc<Self>, job: Arc<Job>) {
+        let token = CancellationToken::new();
+        *job.cancel.lock().unwrap() = Some(token.clone());
+        // Paused between being picked by pump() and getting here.
+        if job.rec.lock().unwrap().status != Status::Connecting {
+            *job.cancel.lock().unwrap() = None;
+            self.changed();
+            return;
+        }
+        self.changed();
+
+        let connections = self.settings.lock().unwrap().connections as usize;
+        let result = worker::execute(&self, &job, &token, connections).await;
+
+        let outcome = {
+            let mut r = job.rec.lock().unwrap();
+            for s in r.segments.iter_mut() {
+                s.claimed = false;
+            }
+            match result {
+                Ok(()) => Some(true), // worker::execute marked it completed
+                Err(_) if token.is_cancelled() => {
+                    r.status = Status::Paused;
+                    None
+                }
+                Err(e) => {
+                    r.status = Status::Error;
+                    r.error = Some(e);
+                    Some(false)
+                }
+            }
+        };
+        job.conns.store(0, Ordering::SeqCst);
+        *job.cancel.lock().unwrap() = None;
+        self.changed();
+        self.save_records();
+
+        // Removed from the list meanwhile: stay quiet.
+        let still_listed = self.jobs.lock().unwrap().contains_key(&job.rec.lock().unwrap().id);
+        if still_listed {
+            match outcome {
+                Some(true) => self.events.finished(&view_of(&job)),
+                Some(false) => self.events.failed(&view_of(&job)),
+                None => {}
+            }
+        }
+        self.pump();
+    }
+
+    /// Called every tick: fire the scheduled start / stop and detect the end
+    /// of a scheduled run.
+    fn check_schedule(self: &Arc<Self>) {
+        let sched = self.settings.lock().unwrap().schedule.clone();
+        let now = Local::now();
+        let day_ok = sched.days[now.weekday().num_days_from_monday() as usize];
+        let hm = now.format("%H:%M").to_string();
+        let stamp = format!("{} {hm}", now.format("%Y-%m-%d"));
+
+        let mut st = self.scheduler.lock().unwrap();
+        if sched.enabled && day_ok && Some(hm.as_str()) == normalize_hm(&sched.start_time).as_deref()
+            && st.last_start != stamp
+        {
+            st.last_start = stamp.clone();
+            st.running = true;
+            drop(st);
+            self.start_all();
+            return;
+        }
+        if sched.enabled && sched.stop_enabled && day_ok
+            && Some(hm.as_str()) == normalize_hm(&sched.stop_time).as_deref()
+            && st.last_stop != stamp
+        {
+            st.last_stop = stamp;
+            st.running = false;
+            drop(st);
+            self.pause_all();
+            return;
+        }
+        if st.running {
+            let busy = self.all_jobs().iter().any(|j| {
+                let s = j.rec.lock().unwrap().status;
+                s.is_active() || s == Status::Queued
+            });
+            if !busy {
+                st.running = false;
+                drop(st);
+                self.events.schedule_done(&sched.on_complete);
+            }
+        }
+    }
+
+    // ---------- plumbing ----------
+
+    pub(crate) fn changed(&self) {
+        self.dirty.store(true, Ordering::SeqCst);
+    }
+
+    pub fn save_records(&self) {
+        let recs: Vec<DownloadRecord> = {
+            let jobs = self.jobs.lock().unwrap();
+            let mut v: Vec<DownloadRecord> =
+                jobs.values().map(|j| j.rec.lock().unwrap().clone()).collect();
+            v.sort_by_key(|r| r.created_at);
+            v
+        };
+        if let Err(e) = store::save(&self.records_path, &recs) {
+            eprintln!("failed to save downloads: {e}");
+        }
+    }
+
+    fn job(&self, id: &str) -> Result<Arc<Job>, String> {
+        self.jobs
+            .lock()
+            .unwrap()
+            .get(id)
+            .cloned()
+            .ok_or_else(|| "Download not found".to_string())
+    }
+
+    fn all_jobs(&self) -> Vec<Arc<Job>> {
+        self.jobs.lock().unwrap().values().cloned().collect()
+    }
+
+    fn spawn_ticker(self: &Arc<Self>) {
+        let weak = Arc::downgrade(self);
+        tauri::async_runtime::spawn(async move {
+            let mut interval = tokio::time::interval(Duration::from_millis(500));
+            let mut tick: u64 = 0;
+            loop {
+                interval.tick().await;
+                let Some(m) = weak.upgrade() else { break };
+                tick += 1;
+                let any_active = m.update_speeds();
+                if m.dirty.swap(false, Ordering::SeqCst) || any_active {
+                    m.events.updated(m.list());
+                }
+                if any_active && tick % 4 == 0 {
+                    m.save_records();
+                }
+                if tick % 4 == 0 {
+                    m.check_schedule();
+                }
+            }
+        });
+    }
+
+    fn update_speeds(&self) -> bool {
+        let now = Instant::now();
+        let mut any = false;
+        for job in self.all_jobs() {
+            let (bytes, active) = {
+                let r = job.rec.lock().unwrap();
+                (r.downloaded(), r.status.is_active())
+            };
+            let mut sp = job.speed.lock().unwrap();
+            let dt = now.duration_since(sp.last_at).as_secs_f64();
+            if active && dt > 0.0 {
+                any = true;
+                let inst = bytes.saturating_sub(sp.last_bytes) as f64 / dt;
+                sp.value = if sp.value == 0.0 { inst } else { 0.3 * inst + 0.7 * sp.value };
+            } else if !active {
+                sp.value = 0.0;
+            }
+            sp.last_bytes = bytes;
+            sp.last_at = now;
+        }
+        any
+    }
+}
+
+fn pause_job(job: &Job) {
+    let token = job.cancel.lock().unwrap().clone();
+    match token {
+        Some(t) => t.cancel(), // run() switches it to Paused when the workers stop
+        None => {
+            let mut r = job.rec.lock().unwrap();
+            if r.status == Status::Queued || r.status == Status::Connecting {
+                r.status = Status::Paused;
+            }
+        }
+    }
+}
+
+fn view_of(job: &Job) -> DownloadView {
+    let speed = job.speed.lock().unwrap().value.max(0.0) as u64;
+    let stopping = job.cancel.lock().unwrap().as_ref().is_some_and(|t| t.is_cancelled());
+    let r = job.rec.lock().unwrap();
+    let downloaded = r.downloaded();
+    let eta = match (r.total_size, speed) {
+        (Some(t), s) if s > 0 && r.status.is_active() => Some(t.saturating_sub(downloaded) / s),
+        _ => None,
+    };
+    let mut segments: Vec<SegmentView> = r
+        .segments
+        .iter()
+        .map(|s| SegmentView { start: s.start, end: s.end, downloaded: s.downloaded.min(s.len()) })
+        .collect();
+    segments.sort_by_key(|s| s.start);
+    DownloadView {
+        id: r.id.clone(),
+        url: r.url.clone(),
+        file_name: r.file_name.clone(),
+        save_dir: r.save_dir.clone(),
+        total_size: r.total_size,
+        downloaded,
+        resumable: r.resumable,
+        status: r.status,
+        stopping: stopping && r.status.is_active(),
+        error: r.error.clone(),
+        category: r.category.clone(),
+        created_at: r.created_at,
+        completed_at: r.completed_at,
+        speed: if r.status.is_active() { speed } else { 0 },
+        eta,
+        connections: job.conns.load(Ordering::SeqCst),
+        segments,
+    }
+}
+
+fn clamp_settings(s: &mut Settings) {
+    s.connections = s.connections.clamp(1, 32);
+    s.max_active = s.max_active.clamp(1, 20);
+    if !["none", "exit", "sleep", "shutdown"].contains(&s.schedule.on_complete.as_str()) {
+        s.schedule.on_complete = "none".into();
+    }
+}
+
+fn parse_hm(s: &str) -> Option<(u32, u32)> {
+    let (h, m) = s.trim().split_once(':')?;
+    let (h, m): (u32, u32) = (h.parse().ok()?, m.parse().ok()?);
+    (h < 24 && m < 60).then_some((h, m))
+}
+
+/// "2:5" -> "02:05"
+fn normalize_hm(s: &str) -> Option<String> {
+    parse_hm(s).map(|(h, m)| format!("{h:02}:{m:02}"))
+}
+
+fn same_dir(a: &Path, b: &Path) -> bool {
+    a.to_string_lossy().trim_end_matches(['\\', '/']).to_lowercase()
+        == b.to_string_lossy().trim_end_matches(['\\', '/']).to_lowercase()
+}

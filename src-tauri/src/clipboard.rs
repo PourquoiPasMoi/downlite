@@ -1,0 +1,98 @@
+//! Clipboard monitoring: when an address to a file (zip, exe, mp4…) is
+//! copied anywhere, offer to download it, like IDM does.
+//!
+//! Windows bumps a sequence number on every clipboard change, so the text is
+//! only read when something new was copied.
+
+use std::sync::Arc;
+use std::time::Duration;
+use tauri::{AppHandle, Manager};
+
+use crate::bridge::ExternalDownload;
+use crate::engine::util::{category_for, filename_from_url};
+use crate::engine::DownloadManager;
+
+const POLL: Duration = Duration::from_millis(700);
+
+pub fn start(app: AppHandle) {
+    std::thread::spawn(move || {
+        let mut last_seq = sequence();
+        // Whatever is on the clipboard at startup was not copied for us.
+        let mut last_text = read_text().unwrap_or_default();
+        loop {
+            std::thread::sleep(POLL);
+            let seq = sequence();
+            if seq == last_seq {
+                continue;
+            }
+            last_seq = seq;
+            let Some(mgr) = app.try_state::<Arc<DownloadManager>>() else { continue };
+            if !mgr.settings().monitor_clipboard {
+                continue;
+            }
+            let Some(text) = read_text() else { continue };
+            let text = text.trim().to_string();
+            if text == last_text {
+                continue;
+            }
+            last_text = text.clone();
+            if let Some(url) = download_link(&text) {
+                if !mgr.has_url(&url) {
+                    crate::on_clipboard_link(
+                        &app,
+                        ExternalDownload {
+                            url,
+                            referrer: None,
+                            cookies: None,
+                            user_agent: None,
+                            file_name: None,
+                        },
+                    );
+                }
+            }
+        }
+    });
+}
+
+/// A single http(s) address whose path ends in a known file type.
+fn download_link(text: &str) -> Option<String> {
+    if text.len() > 4096 || text.chars().any(char::is_whitespace) {
+        return None;
+    }
+    let url = reqwest::Url::parse(text).ok()?;
+    if !matches!(url.scheme(), "http" | "https") {
+        return None;
+    }
+    let name = filename_from_url(&url)?;
+    (category_for(&name) != "General").then(|| text.to_string())
+}
+
+fn read_text() -> Option<String> {
+    arboard::Clipboard::new().ok()?.get_text().ok()
+}
+
+#[cfg(windows)]
+fn sequence() -> u32 {
+    unsafe { windows_sys::Win32::System::DataExchange::GetClipboardSequenceNumber() }
+}
+
+#[cfg(not(windows))]
+fn sequence() -> u32 {
+    // Fallback: compare the text itself every poll.
+    0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::download_link;
+
+    #[test]
+    fn detects_file_links_only() {
+        assert!(download_link("https://cdimage.kali.org/x/kali.iso").is_some());
+        assert!(download_link("https://example.com/setup.exe?token=1").is_some());
+        assert!(download_link("https://example.com/page.html").is_none());
+        assert!(download_link("https://example.com/").is_none());
+        assert!(download_link("see https://example.com/a.zip").is_none());
+        assert!(download_link("ftp://example.com/a.zip").is_none());
+    }
+}

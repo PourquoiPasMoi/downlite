@@ -1,0 +1,322 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>IDM Light</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <!-- Line icons (lucide, ISC license), 24px grid, drawn at 16px with a 1.5 stroke -->
+  <svg width="0" height="0" style="position:absolute" aria-hidden="true">
+    <defs>
+      <symbol id="i-plus" viewBox="0 0 24 24"><path d="M5 12h14"/><path d="M12 5v14"/></symbol>
+      <symbol id="i-play" viewBox="0 0 24 24"><path d="M6 3l14 9-14 9z"/></symbol>
+      <symbol id="i-stop" viewBox="0 0 24 24"><rect width="14" height="14" x="5" y="5" rx="2"/></symbol>
+      <symbol id="i-trash" viewBox="0 0 24 24"><path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/></symbol>
+      <symbol id="i-chevron" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+      <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/></symbol>
+      <symbol id="i-sliders" viewBox="0 0 24 24"><path d="M21 4h-7M10 4H3M21 12h-9M8 12H3M21 20h-5M12 20H3M14 2v4M8 10v4M16 18v4"/></symbol>
+      <symbol id="i-down" viewBox="0 0 24 24"><path d="M12 5v14"/><path d="m19 12-7 7-7-7"/></symbol>
+      <symbol id="i-folder" viewBox="0 0 24 24"><path d="m6 14 1.5-2.9A2 2 0 0 1 9.24 10H20a2 2 0 0 1 1.94 2.5l-1.54 6a2 2 0 0 1-1.95 1.5H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H18a2 2 0 0 1 2 2v2"/></symbol>
+      <symbol id="i-open" viewBox="0 0 24 24"><path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/></symbol>
+      <symbol id="i-link" viewBox="0 0 24 24"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></symbol>
+      <symbol id="i-copy" viewBox="0 0 24 24"><rect width="14" height="14" x="8" y="8" rx="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></symbol>
+      <symbol id="i-restart" viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/></symbol>
+      <symbol id="i-check-all" viewBox="0 0 24 24"><path d="M18 6 7 17l-5-5"/><path d="m22 10-7.5 7.5L13 16"/></symbol>
+      <symbol id="i-inbox" viewBox="0 0 24 24"><path d="M22 12h-6l-2 3h-4l-2-3H2"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/></symbol>
+      <symbol id="i-package" viewBox="0 0 24 24"><path d="M11 21.73a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73z"/><path d="M12 22V12"/><path d="m3.3 7 7.7 4.73a2 2 0 0 0 2 0L20.7 7"/></symbol>
+      <symbol id="i-doc" viewBox="0 0 24 24"><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/><path d="M16 13H8M16 17H8M10 9H8"/></symbol>
+      <symbol id="i-music" viewBox="0 0 24 24"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></symbol>
+      <symbol id="i-app" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="M2 8h20M6 4v4M10 4v4"/></symbol>
+      <symbol id="i-film" viewBox="0 0 24 24"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M7 3v18M17 3v18M3 12h18M3 7.5h4M3 16.5h4M17 7.5h4M17 16.5h4"/></symbol>
+      <symbol id="i-file" viewBox="0 0 24 24"><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/></symbol>
+      <symbol id="i-arrow-line" viewBox="0 0 24 24"><path d="M12 17V3"/><path d="m6 11 6 6 6-6"/><path d="M19 21H5"/></symbol>
+      <symbol id="i-partial" viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-6.22-8.56"/></symbol>
+      <symbol id="i-done" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="m9 12 2 2 4-4"/></symbol>
+      <symbol id="i-download" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m7 10 5 5 5-5"/><path d="M12 15V3"/></symbol>
+    </defs>
+  </svg>
+
+  <header class="toolbar" data-tauri-drag-region>
+    <div class="brand" data-tauri-drag-region>
+      <span class="brand-mark" data-tauri-drag-region><svg class="i"><use href="#i-arrow-line"/></svg></span>
+      <span class="brand-name" data-tauri-drag-region>IDM Light</span>
+    </div>
+    <span class="sep"></span>
+    <button id="btn-add" class="btn primary" title="Add download (Ctrl+N)">
+      <svg class="i"><use href="#i-plus"/></svg>Add download</button>
+    <span class="sep"></span>
+    <button id="btn-resume" class="btn ghost" title="Resume (Enter)"><svg class="i"><use href="#i-play"/></svg>Resume</button>
+    <button id="btn-stop" class="btn ghost" title="Stop (Space)"><svg class="i"><use href="#i-stop"/></svg>Stop</button>
+    <button id="btn-delete" class="btn ghost" title="Delete (Del)"><svg class="i"><use href="#i-trash"/></svg>Delete</button>
+    <div class="menu-wrap">
+      <button id="btn-all" class="btn ghost" aria-haspopup="menu">All<svg class="i chev"><use href="#i-chevron"/></svg></button>
+      <div id="allmenu" class="menu hidden" role="menu">
+        <button id="btn-resume-all"><svg class="i"><use href="#i-play"/></svg>Resume all</button>
+        <button id="btn-stop-all"><svg class="i"><use href="#i-stop"/></svg>Stop all</button>
+        <hr />
+        <button id="btn-delete-done"><svg class="i"><use href="#i-check-all"/></svg>Clear completed from list</button>
+      </div>
+    </div>
+    <button id="btn-scheduler" class="btn ghost" title="Scheduler"><svg class="i"><use href="#i-clock"/></svg>Scheduler</button>
+    <span class="grow" data-tauri-drag-region></span>
+    <button id="btn-update" class="btn update-pill hidden" title="A new version is available"><svg class="i"><use href="#i-download"/></svg><span id="update-label">Update</span></button>
+    <span id="total-speed" class="readout" title="Total download speed" data-tauri-drag-region></span>
+    <button id="btn-settings" class="btn ghost icon-only" title="Settings" aria-label="Settings"><svg class="i"><use href="#i-sliders"/></svg></button>
+    <div class="winctl">
+      <button id="win-min" title="Minimize" aria-label="Minimize"><svg viewBox="0 0 10 10"><path d="M0 5h10"/></svg></button>
+      <button id="win-max" title="Maximize" aria-label="Maximize"><svg class="ico-max" viewBox="0 0 10 10"><rect x="0.5" y="0.5" width="9" height="9" rx="1"/></svg><svg class="ico-restore" viewBox="0 0 10 10"><rect x="0.5" y="2.5" width="7" height="7" rx="1"/><path d="M2.5 2.5V1.5a1 1 0 0 1 1-1h5a1 1 0 0 1 1 1v5a1 1 0 0 1-1 1h-1"/></svg></button>
+      <button id="win-close" class="close" title="Close" aria-label="Close"><svg viewBox="0 0 10 10"><path d="M0 0l10 10M10 0 0 10"/></svg></button>
+    </div>
+  </header>
+
+  <div class="main">
+    <nav class="sidebar" id="sidebar">
+      <div class="group-title">Categories</div>
+      <a data-filter="all" class="active"><svg class="i"><use href="#i-inbox"/></svg><span>All downloads</span><span class="count"></span></a>
+      <a data-filter="cat:Compressed"><svg class="i"><use href="#i-package"/></svg><span>Compressed</span><span class="count"></span></a>
+      <a data-filter="cat:Documents"><svg class="i"><use href="#i-doc"/></svg><span>Documents</span><span class="count"></span></a>
+      <a data-filter="cat:Music"><svg class="i"><use href="#i-music"/></svg><span>Music</span><span class="count"></span></a>
+      <a data-filter="cat:Programs"><svg class="i"><use href="#i-app"/></svg><span>Programs</span><span class="count"></span></a>
+      <a data-filter="cat:Video"><svg class="i"><use href="#i-film"/></svg><span>Video</span><span class="count"></span></a>
+      <a data-filter="cat:General"><svg class="i"><use href="#i-file"/></svg><span>General</span><span class="count"></span></a>
+      <div class="group-title">Status</div>
+      <a data-filter="active"><svg class="i"><use href="#i-arrow-line"/></svg><span>Downloading</span><span class="count"></span></a>
+      <a data-filter="unfinished"><svg class="i"><use href="#i-partial"/></svg><span>Unfinished</span><span class="count"></span></a>
+      <a data-filter="finished"><svg class="i"><use href="#i-done"/></svg><span>Finished</span><span class="count"></span></a>
+      <span class="grow"></span>
+      <button class="sched-note hidden" id="sched-badge" title="Open the scheduler">
+        <svg class="i"><use href="#i-clock"/></svg><span>Starts at <span id="sched-time"></span></span>
+      </button>
+    </nav>
+
+    <section class="list">
+      <table>
+        <thead>
+          <tr>
+            <th class="c-name">Name</th>
+            <th class="c-size num">Size</th>
+            <th class="c-progress">Status</th>
+            <th class="c-speed num">Speed</th>
+            <th class="c-eta num">Left</th>
+            <th class="c-date">Added</th>
+          </tr>
+        </thead>
+        <tbody id="rows"></tbody>
+      </table>
+      <div id="empty" class="empty">
+        <svg class="i big"><use href="#i-download"/></svg>
+        <p class="empty-title" id="empty-title">No downloads yet</p>
+        <p class="muted">Paste a link anywhere in this window, or send one from the browser extension</p>
+        <button class="btn primary" id="btn-add-empty"><svg class="i"><use href="#i-plus"/></svg>Add download</button>
+      </div>
+    </section>
+  </div>
+
+  <footer id="details" class="details hidden">
+    <div class="resizer" id="details-resizer" title="Drag to resize, double-click to reset"></div>
+    <div class="details-head">
+      <div class="details-title">
+        <strong id="d-name" class="ellipsis"></strong>
+        <span id="d-state" class="muted"></span>
+      </div>
+      <span class="grow"></span>
+      <button id="d-open" class="btn ghost"><svg class="i"><use href="#i-open"/></svg>Open</button>
+      <button id="d-folder" class="btn ghost"><svg class="i"><use href="#i-folder"/></svg>Show in folder</button>
+      <button id="d-url-btn" class="btn ghost" title="Replace an expired link and keep the progress"><svg class="i"><use href="#i-link"/></svg>Change address</button>
+    </div>
+    <div class="details-body">
+      <dl class="facts">
+        <dt>Address</dt><dd id="d-url" class="mono ellipsis"></dd>
+        <dt>Saved to</dt><dd id="d-path" class="mono ellipsis"></dd>
+        <dt>Resume</dt><dd id="d-resume"></dd>
+      </dl>
+      <div class="side">
+      <div class="flow">
+        <div class="filemap-head">
+          <span>Flow <span class="flow-pct mono" id="flow-pct"></span></span>
+          <span class="legend mono"><i class="sw sw-total"></i>total <i class="sw sw-conn"></i>each connection</span>
+        </div>
+        <canvas id="flow-canvas"></canvas>
+      </div>
+      <div class="filemap">
+        <div class="filemap-head">
+          <span>File map</span>
+          <span id="d-conns" class="mono muted"></span>
+        </div>
+        <div class="map" id="d-segbar" title="Where each connection writes in the file"></div>
+        <div class="map-axis mono"><span>0</span><span id="d-progress"></span><span id="d-total"></span></div>
+      </div>
+      </div>
+    </div>
+  </footer>
+
+  <!-- Row context menu -->
+  <div id="ctx" class="menu ctx hidden" role="menu">
+    <button data-act="open"><svg class="i"><use href="#i-open"/></svg>Open</button>
+    <button data-act="folder"><svg class="i"><use href="#i-folder"/></svg>Show in folder</button>
+    <hr />
+    <button data-act="resume"><svg class="i"><use href="#i-play"/></svg>Resume</button>
+    <button data-act="stop"><svg class="i"><use href="#i-stop"/></svg>Stop</button>
+    <button data-act="restart"><svg class="i"><use href="#i-restart"/></svg>Download again from start</button>
+    <hr />
+    <button data-act="copy"><svg class="i"><use href="#i-copy"/></svg>Copy address</button>
+    <button data-act="address"><svg class="i"><use href="#i-link"/></svg>Change address</button>
+    <hr />
+    <button data-act="delete"><svg class="i"><use href="#i-trash"/></svg>Delete</button>
+  </div>
+
+  <!-- Add download -->
+  <dialog id="dlg-add">
+    <form method="dialog">
+      <h2 id="add-title">Add download</h2>
+      <label>Addresses, one per line
+        <textarea id="add-urls" rows="3" spellcheck="false" placeholder="https://example.com/file.zip"></textarea>
+      </label>
+      <div id="add-info" class="info hidden">
+        <label>File name <input id="add-name" type="text" spellcheck="false" /></label>
+        <label>Save to <input id="add-dir" type="text" spellcheck="false" /></label>
+        <div class="meta mono" id="add-meta"></div>
+      </div>
+      <div id="add-error" class="error hidden"></div>
+      <div class="actions">
+        <button type="button" id="add-check" class="btn ghost">Check address</button>
+        <span class="grow"></span>
+        <button type="button" id="add-cancel" class="btn">Cancel</button>
+        <button type="button" id="add-later" class="btn">Download later</button>
+        <button type="button" id="add-start" class="btn primary">Start download</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Change address -->
+  <dialog id="dlg-url">
+    <form method="dialog">
+      <h2>Change address</h2>
+      <p class="muted">For links that expired. Progress is kept when the new address points to the same file</p>
+      <label>New address <textarea id="url-new" rows="3" spellcheck="false"></textarea></label>
+      <div id="url-error" class="error hidden"></div>
+      <div class="actions">
+        <span class="grow"></span>
+        <button type="button" id="url-cancel" class="btn">Cancel</button>
+        <button type="button" id="url-ok" class="btn primary">Save</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Delete -->
+  <dialog id="dlg-delete">
+    <form method="dialog">
+      <h2>Delete download</h2>
+      <p id="del-text" class="muted"></p>
+      <label class="check" id="del-file-row"><input type="checkbox" id="del-file" /> Also delete the file from disk</label>
+      <div class="actions">
+        <span class="grow"></span>
+        <button type="button" id="del-cancel" class="btn">Cancel</button>
+        <button type="button" id="del-ok" class="btn danger">Delete</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Scheduler -->
+  <dialog id="dlg-sched">
+    <form method="dialog">
+      <h2>Scheduler</h2>
+      <label class="check"><input type="checkbox" id="sc-enabled" /> Start unfinished downloads at a set time</label>
+      <div class="row2">
+        <label>Start at <input id="sc-start" type="time" /></label>
+        <label><span class="check-inline"><input type="checkbox" id="sc-stop-enabled" /> Stop at</span>
+          <input id="sc-stop" type="time" /></label>
+      </div>
+      <div class="days" id="sc-days">
+        <label><input type="checkbox" />Mon</label><label><input type="checkbox" />Tue</label>
+        <label><input type="checkbox" />Wed</label><label><input type="checkbox" />Thu</label>
+        <label><input type="checkbox" />Fri</label><label><input type="checkbox" />Sat</label>
+        <label><input type="checkbox" />Sun</label>
+      </div>
+      <label>When they are done
+        <select id="sc-action">
+          <option value="none">Do nothing</option>
+          <option value="exit">Exit IDM Light</option>
+          <option value="sleep">Put the computer to sleep</option>
+          <option value="shutdown">Shut down the computer, after a 60 s warning</option>
+        </select>
+      </label>
+      <p class="muted small">IDM Light has to be running, in the window or the tray</p>
+      <div id="sc-error" class="error hidden"></div>
+      <div class="actions">
+        <span class="grow"></span>
+        <button type="button" id="sc-cancel" class="btn">Cancel</button>
+        <button type="button" id="sc-save" class="btn primary">Save</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Update -->
+  <dialog id="dlg-update">
+    <form method="dialog">
+      <h2 id="up-title">Update available</h2>
+      <p class="muted" id="up-sub"></p>
+      <pre class="notes" id="up-notes"></pre>
+      <div class="up-progress hidden" id="up-progress">
+        <div class="bar"><div class="fill" id="up-fill"></div></div>
+        <span class="mono muted" id="up-count"></span>
+      </div>
+      <div id="up-error" class="error hidden"></div>
+      <div class="actions">
+        <button type="button" id="up-page" class="btn ghost">Release page</button>
+        <span class="grow"></span>
+        <button type="button" id="up-cancel" class="btn">Later</button>
+        <button type="button" id="up-install" class="btn primary">Update and restart</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Settings -->
+  <dialog id="dlg-settings">
+    <form method="dialog">
+      <h2>Settings</h2>
+      <label>Download folder <input id="s-dir" type="text" spellcheck="false" /></label>
+      <label class="check"><input type="checkbox" id="s-cat" /> Sort files into category folders</label>
+      <div class="row">
+        <label>Connections per download <input id="s-conns" type="number" min="1" max="32" /></label>
+        <label>Downloads at once <input id="s-active" type="number" min="1" max="20" /></label>
+        <label>Speed limit, KB/s <input id="s-limit" type="number" min="0" placeholder="0 = none" /></label>
+      </div>
+      <label class="check"><input type="checkbox" id="s-autostart" /> Start with Windows, in the tray</label>
+      <label class="check"><input type="checkbox" id="s-tray" /> Keep running in the tray when the window is closed</label>
+      <label class="check"><input type="checkbox" id="s-clip" /> Offer to download file addresses I copy</label>
+      <label class="check"><input type="checkbox" id="s-notify" /> Notify when a download finishes or fails</label>
+      <label class="check"><input type="checkbox" id="s-confirm" /> Ask before starting downloads sent by the browser</label>
+      <details class="ext-help">
+        <summary>Browser extension for Chrome, Edge and Brave</summary>
+        <ol>
+          <li>Open <span class="mono">chrome://extensions</span> or <span class="mono">edge://extensions</span></li>
+          <li>Turn on Developer mode</li>
+          <li>Click Load unpacked and choose the <span class="mono">extension</span> folder of this project</li>
+        </ol>
+        <p class="muted">Downloads started in the browser then come here. When IDM Light is closed, the browser downloads them itself.</p>
+      </details>
+      <div class="version-row">
+        <span>IDM Light <span class="mono" id="s-version"></span></span>
+        <span class="muted" id="s-update-state"></span>
+        <span class="grow"></span>
+        <button type="button" id="s-check" class="btn">Check for updates</button>
+      </div>
+      <div id="s-error" class="error hidden"></div>
+      <div class="actions">
+        <button type="button" id="s-quit" class="btn ghost" title="Close IDM Light completely">Exit IDM Light</button>
+        <span class="grow"></span>
+        <button type="button" id="s-cancel" class="btn">Cancel</button>
+        <button type="button" id="s-save" class="btn primary">Save</button>
+      </div>
+    </form>
+  </dialog>
+
+  <div id="toast" class="toast hidden" role="status"></div>
+
+  <script src="flow.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

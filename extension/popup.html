@@ -1,0 +1,29 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8" />
+<style>
+  body { font: 13px "Segoe UI", system-ui, sans-serif; width: 260px; margin: 12px; color: #1d2330; }
+  h1 { font-size: 14px; margin: 0 0 8px; }
+  .status { padding: 6px 8px; border-radius: 6px; margin-bottom: 10px; }
+  .on { background: #dcfce7; color: #166534; }
+  .off { background: #fee2e2; color: #991b1b; }
+  label { display: block; margin: 8px 0; }
+  input[type=number], input[type=text] { width: 100%; box-sizing: border-box; padding: 4px 6px; margin-top: 3px; }
+  .muted { color: #6b7385; font-size: 12px; }
+</style>
+</head>
+<body>
+  <h1>IDM Light</h1>
+  <div id="status" class="status">Checking…</div>
+  <label><input type="checkbox" id="enabled" /> Send browser downloads to IDM Light</label>
+  <label>Only files bigger than (KB, 0 = all)
+    <input type="number" id="minSizeKb" min="0" />
+  </label>
+  <label>Leave these types in the browser
+    <input type="text" id="skipExt" placeholder="e.g. jpg png gif" />
+  </label>
+  <p class="muted">Right-click any link → "Download with IDM Light".</p>
+  <script src="popup.js"></script>
+</body>
+</html>

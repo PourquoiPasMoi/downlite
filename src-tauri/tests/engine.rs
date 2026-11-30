@@ -1,0 +1,165 @@
+//! End-to-end engine test against a local HTTP server:
+//! segmented download, pause/resume, and a server without range support.
+
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use idm_light_lib::engine::model::{DownloadView, Status};
+use idm_light_lib::engine::DownloadManager;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpListener;
+
+fn test_data(len: usize) -> Arc<Vec<u8>> {
+    let mut x: u32 = 12345;
+    Arc::new((0..len).map(|_| { x = x.wrapping_mul(1103515245).wrapping_add(12345); (x >> 16) as u8 }).collect())
+}
+
+/// Minimal HTTP/1.1 server. `ranges=false` ignores Range headers.
+async fn serve(data: Arc<Vec<u8>>, ranges: bool, bytes_per_sec: usize) -> String {
+    serve_opts(data, ranges, bytes_per_sec, false).await
+}
+
+/// `slow_first_only`: throttle only requests starting at byte 0.
+async fn serve_opts(data: Arc<Vec<u8>>, ranges: bool, bytes_per_sec: usize, slow_first_only: bool) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        loop {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let data = data.clone();
+            tokio::spawn(async move {
+                let mut buf = vec![0u8; 8192];
+                let mut req = Vec::new();
+                while !req.windows(4).any(|w| w == b"\r\n\r\n") {
+                    let n = match sock.read(&mut buf).await { Ok(0) | Err(_) => return, Ok(n) => n };
+                    req.extend_from_slice(&buf[..n]);
+                }
+                let text = String::from_utf8_lossy(&req).to_lowercase();
+                let range = text.lines().find_map(|l| l.strip_prefix("range: bytes=")).map(str::to_string);
+                let total = data.len();
+                let (status, start, end, extra) = match (ranges, range) {
+                    (true, Some(r)) => {
+                        let (a, b) = r.trim().split_once('-').unwrap();
+                        let a: usize = a.parse().unwrap();
+                        let b: usize = if b.is_empty() { total - 1 } else { b.parse::<usize>().unwrap().min(total - 1) };
+                        ("206 Partial Content", a, b + 1, format!("Content-Range: bytes {a}-{b}/{total}\r\nAccept-Ranges: bytes\r\n"))
+                    }
+                    _ => ("200 OK", 0, total, String::new()),
+                };
+                let head = format!(
+                    "HTTP/1.1 {status}\r\nContent-Length: {}\r\nContent-Type: application/octet-stream\r\n\
+                     Content-Disposition: attachment; filename=\"test file.bin\"\r\n{extra}Connection: close\r\n\r\n",
+                    end - start
+                );
+                if sock.write_all(head.as_bytes()).await.is_err() { return; }
+                let chunk = 32 * 1024;
+                let mut pos = start;
+                while pos < end {
+                    let e = (pos + chunk).min(end);
+                    if sock.write_all(&data[pos..e]).await.is_err() { return; }
+                    pos = e;
+                    if bytes_per_sec > 0 && (!slow_first_only || start == 0) {
+                        tokio::time::sleep(Duration::from_secs_f64(chunk as f64 / bytes_per_sec as f64)).await;
+                    }
+                }
+            });
+        }
+    });
+    format!("http://{addr}/files/test%20file.bin")
+}
+
+fn temp_dir(tag: &str) -> PathBuf {
+    let d = std::env::temp_dir().join(format!("idml-test-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).unwrap();
+    d
+}
+
+fn find(mgr: &DownloadManager, id: &str) -> DownloadView {
+    mgr.list().into_iter().find(|d| d.id == id).unwrap()
+}
+
+async fn wait_for(mgr: &DownloadManager, id: &str, secs: u64, cond: impl Fn(&DownloadView) -> bool) -> DownloadView {
+    let deadline = Instant::now() + Duration::from_secs(secs);
+    loop {
+        let d = find(mgr, id);
+        if cond(&d) { return d; }
+        assert!(d.status != Status::Error, "download failed: {:?}", d.error);
+        assert!(Instant::now() < deadline, "timed out, last state: {:?} {}/{:?}", d.status, d.downloaded, d.total_size);
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn segmented_download_with_pause_and_resume() {
+    let data = test_data(12 * 1024 * 1024);
+    // 8 connections x 1 MB/s each -> roughly 1.5 s total
+    let url = serve(data.clone(), true, 1024 * 1024).await;
+    let dir = temp_dir("seg");
+    let mgr = DownloadManager::new(Box::new(|_: Vec<DownloadView>| {}), dir.join("data"), dir.join("dl"));
+
+    let d = mgr.add(url, None, None, true, vec![]).await.unwrap();
+    assert_eq!(d.file_name, "test file.bin");
+    assert!(d.resumable);
+    assert_eq!(d.total_size, Some(data.len() as u64));
+
+    let d1 = wait_for(&mgr, &d.id, 20, |d| d.downloaded > 2 * 1024 * 1024).await;
+    println!("connections while running: {}", d1.connections);
+    mgr.pause(&d.id).unwrap();
+    let paused = wait_for(&mgr, &d.id, 10, |d| d.status == Status::Paused).await;
+    assert!(paused.downloaded < data.len() as u64);
+    assert!(dir.join("dl").join("test file.bin.part").exists());
+
+    mgr.start(&d.id).unwrap();
+    let done = wait_for(&mgr, &d.id, 60, |d| d.status == Status::Completed).await;
+    println!("segments used: {}", done.segments.len());
+    assert!(done.segments.len() >= 8, "expected dynamic splitting");
+
+    let out = std::fs::read(dir.join("dl").join("test file.bin")).unwrap();
+    assert_eq!(out.len(), data.len());
+    assert!(out == *data, "file content mismatch");
+    assert!(!dir.join("dl").join("test file.bin.part").exists());
+
+    // Persistence: a fresh manager reloads the record.
+    mgr.save_records();
+    let again = DownloadManager::new(Box::new(|_: Vec<DownloadView>| {}), dir.join("data"), dir.join("dl"));
+    assert_eq!(find(&again, &d.id).status, Status::Completed);
+
+    // Same name again gets "(1)".
+    let url2 = serve(data.clone(), true, 0).await;
+    let d2 = mgr.add(url2, None, None, true, vec![]).await.unwrap();
+    assert_eq!(d2.file_name, "test file (1).bin");
+    wait_for(&mgr, &d2.id, 30, |d| d.status == Status::Completed).await;
+    assert!(std::fs::read(dir.join("dl").join("test file (1).bin")).unwrap() == *data);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn server_without_ranges() {
+    let data = test_data(3 * 1024 * 1024 + 17);
+    let url = serve(data.clone(), false, 0).await;
+    let dir = temp_dir("single");
+    let mgr = DownloadManager::new(Box::new(|_: Vec<DownloadView>| {}), dir.join("data"), dir.join("dl"));
+    let d = mgr.add(url, Some("plain.bin".into()), None, true, vec![]).await.unwrap();
+    assert!(!d.resumable);
+    let done = wait_for(&mgr, &d.id, 30, |d| d.status == Status::Completed).await;
+    assert_eq!(done.segments.len(), 1);
+    assert!(std::fs::read(dir.join("dl").join("plain.bin")).unwrap() == *data);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn dynamic_segmentation_splits_slow_segment() {
+    let data = test_data(40 * 1024 * 1024);
+    // Only the connection that starts at byte 0 is slow (1 MB/s).
+    let url = serve_opts(data.clone(), true, 1024 * 1024, true).await;
+    let dir = temp_dir("split");
+    let mgr = DownloadManager::new(Box::new(|_: Vec<DownloadView>| {}), dir.join("data"), dir.join("dl"));
+    let started = Instant::now();
+    let d = mgr.add(url, Some("big.bin".into()), None, true, vec![]).await.unwrap();
+    let done = wait_for(&mgr, &d.id, 30, |d| d.status == Status::Completed).await;
+    println!("split test: {} segments, {:.1}s", done.segments.len(), started.elapsed().as_secs_f64());
+    assert!(done.segments.len() > 8, "slow segment was never split");
+    // Without splitting the first 5 MB segment alone would take ~5 s.
+    assert!(started.elapsed() < Duration::from_secs(4));
+    assert!(std::fs::read(dir.join("dl").join("big.bin")).unwrap() == *data);
+}

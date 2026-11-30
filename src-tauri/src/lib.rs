@@ -1,0 +1,258 @@
+mod bridge;
+mod clipboard;
+mod commands;
+pub mod engine;
+mod updater;
+
+use std::sync::Arc;
+use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::{AppHandle, Emitter, Manager, WindowEvent};
+use tauri_plugin_autostart::ManagerExt as _;
+use tauri_plugin_notification::NotificationExt;
+
+use engine::manager::EngineEvents;
+use engine::model::DownloadView;
+use engine::DownloadManager;
+
+const TRAY_ID: &str = "main";
+
+/// Bridges engine events to the window, tray and Windows notifications.
+struct HostEvents {
+    app: AppHandle,
+}
+
+impl HostEvents {
+    fn settings(&self) -> Option<engine::model::Settings> {
+        self.app.try_state::<Arc<DownloadManager>>().map(|m| m.settings())
+    }
+    fn notify(&self, title: &str, body: &str) {
+        if self.settings().is_some_and(|s| s.notify) {
+            let _ = self.app.notification().builder().title(title).body(body).show();
+        }
+    }
+}
+
+impl EngineEvents for HostEvents {
+    fn updated(&self, list: Vec<DownloadView>) {
+        if let Some(tray) = self.app.tray_by_id(TRAY_ID) {
+            let active: Vec<&DownloadView> = list.iter().filter(|d| d.status.is_active()).collect();
+            let tip = if active.is_empty() {
+                "IDM Light".to_string()
+            } else {
+                let speed: u64 = active.iter().map(|d| d.speed).sum();
+                format!("IDM Light: {} downloading, {}/s", active.len(), human(speed))
+            };
+            let _ = tray.set_tooltip(Some(tip));
+        }
+        let _ = self.app.emit("downloads:update", list);
+    }
+
+    fn finished(&self, d: &DownloadView) {
+        self.notify("Download complete", &d.file_name);
+    }
+
+    fn failed(&self, d: &DownloadView) {
+        let why = d.error.clone().unwrap_or_default();
+        self.notify("Download failed", &format!("{}\n{why}", d.file_name));
+    }
+
+    fn schedule_done(&self, action: &str) {
+        self.notify("Scheduled downloads finished", &format!("Action: {action}"));
+        match action {
+            "exit" => self.app.exit(0),
+            "sleep" => {
+                let _ = std::process::Command::new("rundll32.exe")
+                    .args(["powrprof.dll,SetSuspendState", "0,1,0"])
+                    .spawn();
+            }
+            "shutdown" => {
+                // 60 s grace period; `shutdown /a` cancels it.
+                let _ = std::process::Command::new("shutdown")
+                    .args(["/s", "/t", "60", "/c", "IDM Light: scheduled downloads finished"])
+                    .spawn();
+            }
+            _ => {}
+        }
+    }
+}
+
+fn human(b: u64) -> String {
+    let units = ["B", "KB", "MB", "GB"];
+    let mut v = b as f64;
+    let mut i = 0;
+    while v >= 1024.0 && i < units.len() - 1 {
+        v /= 1024.0;
+        i += 1;
+    }
+    format!("{v:.1} {}", units[i])
+}
+
+pub(crate) fn show_main(app: &AppHandle) {
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.unminimize();
+        let _ = w.show();
+        let _ = w.set_focus();
+    }
+}
+
+/// A file address copied to the clipboard: always ask first.
+pub(crate) fn on_clipboard_link(app: &AppHandle, dl: bridge::ExternalDownload) {
+    show_main(app);
+    let _ = app.emit("external:add", &dl);
+}
+
+/// Keep the Windows "Run" entry in line with the setting.
+pub(crate) fn sync_autostart(app: &AppHandle, enabled: bool) {
+    let launcher = app.autolaunch();
+    let current = launcher.is_enabled().unwrap_or(false);
+    let res = match (enabled, current) {
+        (true, false) => launcher.enable(),
+        (false, true) => launcher.disable(),
+        _ => Ok(()),
+    };
+    if let Err(e) = res {
+        eprintln!("autostart: {e}");
+    }
+}
+
+/// A download handed over by the browser extension.
+pub(crate) fn on_external_download(app: &AppHandle, dl: bridge::ExternalDownload) {
+    let Some(mgr) = app.try_state::<Arc<DownloadManager>>() else { return };
+    let mgr = mgr.inner().clone();
+    if mgr.settings().confirm_browser_downloads {
+        show_main(app);
+        let _ = app.emit("external:add", &dl);
+    } else {
+        let app = app.clone();
+        tauri::async_runtime::spawn(async move {
+            let headers = dl.headers();
+            if let Err(e) = mgr.add(dl.url.clone(), dl.file_name.clone(), None, true, headers).await {
+                let _ = app
+                    .notification()
+                    .builder()
+                    .title("Could not add download")
+                    .body(format!("{}\n{e}", dl.url))
+                    .show();
+            }
+        });
+    }
+}
+
+fn build_tray(app: &tauri::App) -> tauri::Result<()> {
+    let show = MenuItem::with_id(app, "show", "Show IDM Light", true, None::<&str>)?;
+    let resume = MenuItem::with_id(app, "resume_all", "Resume all", true, None::<&str>)?;
+    let stop = MenuItem::with_id(app, "stop_all", "Stop all", true, None::<&str>)?;
+    let quit = MenuItem::with_id(app, "quit", "Exit", true, None::<&str>)?;
+    let sep = PredefinedMenuItem::separator(app)?;
+    let menu = Menu::with_items(app, &[&show, &resume, &stop, &sep, &quit])?;
+
+    TrayIconBuilder::with_id(TRAY_ID)
+        .icon(app.default_window_icon().cloned().expect("window icon"))
+        .tooltip("IDM Light")
+        .menu(&menu)
+        .show_menu_on_left_click(false)
+        .on_menu_event(|app, event| {
+            let mgr = app.state::<Arc<DownloadManager>>();
+            match event.id.as_ref() {
+                "show" => show_main(app),
+                "resume_all" => mgr.inner().start_all(),
+                "stop_all" => mgr.pause_all(),
+                "quit" => app.exit(0),
+                _ => {}
+            }
+        })
+        .on_tray_icon_event(|tray, event| {
+            if let TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                ..
+            } = event
+            {
+                show_main(tray.app_handle());
+            }
+        })
+        .build(app)?;
+    Ok(())
+}
+
+pub fn run() {
+    let app = tauri::Builder::default()
+        // Must be first: a second launch just focuses the running window.
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| show_main(app)))
+        .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_notification::init())
+        .plugin(tauri_plugin_autostart::init(
+            tauri_plugin_autostart::MacosLauncher::LaunchAgent,
+            Some(vec!["--minimized"]),
+        ))
+        .setup(|app| {
+            updater::cleanup();
+            let data_dir = app.path().app_data_dir()?;
+            let downloads = app
+                .path()
+                .download_dir()
+                .or_else(|_| app.path().home_dir().map(|h| h.join("Downloads")))?;
+            let events = Box::new(HostEvents { app: app.handle().clone() });
+            let mgr = DownloadManager::new(events, data_dir, downloads);
+            app.manage(mgr);
+            build_tray(app)?;
+            bridge::start(app.handle().clone());
+            clipboard::start(app.handle().clone());
+
+            let settings = app.state::<Arc<DownloadManager>>().settings();
+            sync_autostart(app.handle(), settings.start_with_windows);
+            // Started by Windows at sign-in: stay in the tray.
+            let minimized = std::env::args().any(|a| a == "--minimized");
+            if !minimized {
+                show_main(app.handle());
+            }
+            Ok(())
+        })
+        .on_window_event(|window, event| {
+            if let WindowEvent::CloseRequested { api, .. } = event {
+                let to_tray = window
+                    .app_handle()
+                    .try_state::<Arc<DownloadManager>>()
+                    .is_some_and(|m| m.settings().minimize_to_tray);
+                if to_tray {
+                    api.prevent_close();
+                    let _ = window.hide();
+                }
+            }
+        })
+        .invoke_handler(tauri::generate_handler![
+            commands::probe_url,
+            commands::add_download,
+            commands::list_downloads,
+            commands::start_download,
+            commands::pause_download,
+            commands::start_all,
+            commands::pause_all,
+            commands::remove_download,
+            commands::restart_download,
+            commands::remove_completed,
+            commands::update_url,
+            commands::open_file,
+            commands::open_folder,
+            commands::get_settings,
+            commands::update_settings,
+            commands::quit_app,
+            commands::window_action,
+            commands::app_version,
+            commands::open_release_page,
+            commands::check_update,
+            commands::install_update,
+        ])
+        .build(tauri::generate_context!())
+        .expect("error while building IDM Light");
+
+    app.run(|handle, event| {
+        if let tauri::RunEvent::Exit = event {
+            if let Some(mgr) = handle.try_state::<Arc<DownloadManager>>() {
+                mgr.pause_all();
+                mgr.save_records();
+            }
+        }
+    });
+}
