@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024"><title>DownLite - D Drop</title>
+<rect id="tile" width="1024" height="1024" rx="224" fill="#e5a13a"/>
+<g id="mark" color="#1c1205" transform="translate(89.6 89.6) scale(3.3)">
+<path id="part-d-stem" d="M48 52Q48 36 64 36H82V220H64Q48 220 48 204Z" fill="currentColor"/>
+<path id="part-d-bowl" d="M78 52H122A76 76 0 0 1 122 204H78" fill="none" stroke="currentColor" stroke-width="32"/>
+<rect id="part-arrow-shaft" x="118" y="82" width="28" height="36" fill="currentColor"/>
+<path id="part-arrow-head" d="M96 112 L168 112 L132 164Z" fill="currentColor" stroke="currentColor" stroke-width="4" stroke-linejoin="round"/>
+</g></svg>

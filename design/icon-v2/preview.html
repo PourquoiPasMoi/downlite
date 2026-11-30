@@ -1,0 +1,140 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>DownLite logo concepts v2</title>
+<style>
+:root{--bg:#121212;--card:#1b1b1d;--tx:#e8e6e1;--mu:#9a968c;--amber:#e5a13a;--ink:#1c1205}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--tx);font:15px/1.45 system-ui,Segoe UI,sans-serif;padding:32px 16px}
+h1{font-size:22px;margin:0 0 4px}.sub{color:var(--mu);margin:0 0 24px;max-width:70ch}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(540px,1fr));gap:16px;max-width:1500px}
+.card{background:var(--card);border-radius:16px;padding:18px}h2{margin:0 0 6px;font-size:18px}h2 span{display:inline-grid;place-items:center;width:26px;height:26px;border-radius:8px;background:var(--amber);color:var(--ink);margin-right:8px;font-size:14px}
+.why{margin:0 0 14px;color:var(--mu)}.anim{margin:12px 0 0;font-size:13px;color:var(--mu)}.anim b{color:var(--tx)}
+.row{display:flex;align-items:flex-end;gap:14px;padding:12px;border-radius:12px;margin-bottom:8px;flex-wrap:wrap}
+.dark{background:#0b0b0c}.light{background:#f3f1ec}.light figcaption{color:#6b675d}.mono{background:#2a2a2d}
+figure{margin:0;text-align:center}figcaption{font-size:11px;color:var(--mu);margin-top:4px}svg{display:block}
+.replay{all:unset;cursor:pointer;display:block}
+.onlight{background:#f3f1ec;color:#111;padding:8px;border-radius:8px}.onlight figcaption{color:#555}.ondark{background:#0b0b0c;color:#f3f1ec;padding:8px;border-radius:8px}.amber{color:var(--amber)}
+.mono svg{margin:auto}
+@keyframes pop{from{opacity:0;transform:translateY(-40px) scale(.9)}to{opacity:1;transform:none}}
+[id^="live"] [id*="-part-"]{transform-box:fill-box;transform-origin:center}
+</style></head><body>
+<h1>DownLite logo concepts, round 2</h1>
+<p class="sub">Four marks, each built from 4-5 named parts (<code>id="part-..."</code>) on the amber #e5a13a / ink #1c1205 tile. Every card shows the tile at 256/48/32/16 px on dark and light, then the mark alone in one colour and reversed. Click a 256 px tile to replay its opening animation.</p>
+<svg width="0" height="0" style="position:absolute"><symbol id="t-A" viewBox="0 0 1024 1024">
+<rect width="1024" height="1024" rx="224" fill="#e5a13a"/>
+<g color="#1c1205" transform="translate(89.6 89.6) scale(3.3)">
+<path d="M88 24 L106 24 L106 164 L50 108 L88 108Z" fill="currentColor" stroke="currentColor" stroke-width="3" stroke-linejoin="round"/>
+<path d="M120 24 L136 24 L136 178 L128 186 L120 178Z" fill="currentColor" stroke="currentColor" stroke-width="3" stroke-linejoin="round"/>
+<path d="M150 24 L168 24 L168 108 L206 108 L150 164Z" fill="currentColor" stroke="currentColor" stroke-width="3" stroke-linejoin="round"/>
+<rect x="50" y="204" width="156" height="28" rx="14" fill="currentColor"/>
+</g>
+</symbol><symbol id="m-A" viewBox="0 0 256 256">
+<g>
+<path d="M88 24 L106 24 L106 164 L50 108 L88 108Z" fill="currentColor" stroke="currentColor" stroke-width="3" stroke-linejoin="round"/>
+<path d="M120 24 L136 24 L136 178 L128 186 L120 178Z" fill="currentColor" stroke="currentColor" stroke-width="3" stroke-linejoin="round"/>
+<path d="M150 24 L168 24 L168 108 L206 108 L150 164Z" fill="currentColor" stroke="currentColor" stroke-width="3" stroke-linejoin="round"/>
+<rect x="50" y="204" width="156" height="28" rx="14" fill="currentColor"/>
+</g>
+</symbol><symbol id="t-B" viewBox="0 0 1024 1024">
+<rect width="1024" height="1024" rx="224" fill="#e5a13a"/>
+<g color="#1c1205" transform="translate(89.6 89.6) scale(3.3)">
+<path d="M128 43V149" stroke="currentColor" stroke-width="26" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+<path d="M76 101L128 153L180 101" stroke="currentColor" stroke-width="26" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+<rect x="44" y="194" width="54" height="32" rx="16" fill="currentColor"/>
+<rect x="110" y="194" width="54" height="32" rx="16" fill="currentColor"/>
+<rect x="176" y="194" width="36" height="32" rx="16" fill="currentColor"/>
+</g>
+</symbol><symbol id="m-B" viewBox="0 0 256 256">
+<g>
+<path d="M128 43V149" stroke="currentColor" stroke-width="26" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+<path d="M76 101L128 153L180 101" stroke="currentColor" stroke-width="26" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+<rect x="44" y="194" width="54" height="32" rx="16" fill="currentColor"/>
+<rect x="110" y="194" width="54" height="32" rx="16" fill="currentColor"/>
+<rect x="176" y="194" width="36" height="32" rx="16" fill="currentColor"/>
+</g>
+</symbol><symbol id="t-C" viewBox="0 0 1024 1024">
+<rect width="1024" height="1024" rx="224" fill="#e5a13a"/>
+<g color="#1c1205" transform="translate(89.6 89.6) scale(3.3)">
+<path d="M48 52Q48 36 64 36H82V220H64Q48 220 48 204Z" fill="currentColor"/>
+<path d="M78 52H122A76 76 0 0 1 122 204H78" fill="none" stroke="currentColor" stroke-width="32"/>
+<rect x="118" y="82" width="28" height="36" fill="currentColor"/>
+<path d="M96 112 L168 112 L132 164Z" fill="currentColor" stroke="currentColor" stroke-width="4" stroke-linejoin="round"/>
+</g>
+</symbol><symbol id="m-C" viewBox="0 0 256 256">
+<g>
+<path d="M48 52Q48 36 64 36H82V220H64Q48 220 48 204Z" fill="currentColor"/>
+<path d="M78 52H122A76 76 0 0 1 122 204H78" fill="none" stroke="currentColor" stroke-width="32"/>
+<rect x="118" y="82" width="28" height="36" fill="currentColor"/>
+<path d="M96 112 L168 112 L132 164Z" fill="currentColor" stroke="currentColor" stroke-width="4" stroke-linejoin="round"/>
+</g>
+</symbol><symbol id="t-D" viewBox="0 0 1024 1024">
+<rect width="1024" height="1024" rx="224" fill="#e5a13a"/>
+<g color="#1c1205" transform="translate(89.6 89.6) scale(3.3)">
+<rect x="40" y="40" width="80" height="80" rx="18" fill="currentColor"/>
+<rect x="136" y="40" width="80" height="80" rx="18" fill="currentColor"/>
+<rect x="40" y="136" width="80" height="80" rx="18" fill="currentColor"/>
+<path d="M164 142 L188 142 L188 172 L212 172 L176 208 L140 172 L164 172Z" fill="currentColor" stroke="currentColor" stroke-width="8" stroke-linejoin="round"/>
+</g>
+</symbol><symbol id="m-D" viewBox="0 0 256 256">
+<g>
+<rect x="40" y="40" width="80" height="80" rx="18" fill="currentColor"/>
+<rect x="136" y="40" width="80" height="80" rx="18" fill="currentColor"/>
+<rect x="40" y="136" width="80" height="80" rx="18" fill="currentColor"/>
+<path d="M164 142 L188 142 L188 172 L212 172 L176 208 L140 172 L164 172Z" fill="currentColor" stroke="currentColor" stroke-width="8" stroke-linejoin="round"/>
+</g>
+</symbol></svg>
+<div class="grid"><section class="card" data-k="A" data-order='['A-part-tray', 'A-part-slice-left', 'A-part-slice-mid', 'A-part-slice-right']'>
+<h2><span>A</span>Split Arrow</h2><p class="why">The current idea, tidied: one download arrow cut into three equal parallel segments over a tray, the segmented-download story in one glance.</p>
+<div class="row dark"><figure><button class="replay" title="Replay opening animation"><svg viewBox="0 0 1024 1024" width="256" height="256" id="live-A">
+<rect id="tile" width="1024" height="1024" rx="224" fill="#e5a13a"/>
+<g id="mark" color="#1c1205" transform="translate(89.6 89.6) scale(3.3)">
+<path id="A-part-slice-left" d="M88 24 L106 24 L106 164 L50 108 L88 108Z" fill="currentColor" stroke="currentColor" stroke-width="3" stroke-linejoin="round"/>
+<path id="A-part-slice-mid" d="M120 24 L136 24 L136 178 L128 186 L120 178Z" fill="currentColor" stroke="currentColor" stroke-width="3" stroke-linejoin="round"/>
+<path id="A-part-slice-right" d="M150 24 L168 24 L168 108 L206 108 L150 164Z" fill="currentColor" stroke="currentColor" stroke-width="3" stroke-linejoin="round"/>
+<rect id="A-part-tray" x="50" y="204" width="156" height="28" rx="14" fill="currentColor"/>
+</g></svg>
+</button><figcaption>256 (click to replay)</figcaption></figure><figure><svg width="48" height="48"><use href="#t-A"/></svg><figcaption>48</figcaption></figure><figure><svg width="32" height="32"><use href="#t-A"/></svg><figcaption>32</figcaption></figure><figure><svg width="16" height="16"><use href="#t-A"/></svg><figcaption>16</figcaption></figure></div>
+<div class="row light"><figure><svg width="256" height="256"><use href="#t-A"/></svg><figcaption>256</figcaption></figure><figure><svg width="48" height="48"><use href="#t-A"/></svg><figcaption>48</figcaption></figure><figure><svg width="32" height="32"><use href="#t-A"/></svg><figcaption>32</figcaption></figure><figure><svg width="16" height="16"><use href="#t-A"/></svg><figcaption>16</figcaption></figure></div>
+<div class="row mono"><figure class="onlight"><svg width="48" height="48"><use href="#m-A"/></svg><figcaption>1-colour</figcaption></figure><figure class="onlight"><svg width="16" height="16"><use href="#m-A"/></svg><figcaption>16</figcaption></figure><figure class="ondark"><svg width="48" height="48"><use href="#m-A"/></svg><figcaption>reversed</figcaption></figure><figure class="ondark"><svg width="16" height="16"><use href="#m-A"/></svg><figcaption>16</figcaption></figure><figure class="ondark amber"><svg width="32" height="32"><use href="#m-A"/></svg><figcaption>amber</figcaption></figure></div>
+<p class="anim"><b>Opening:</b> Tray slides up, then slices drop in left, middle, right (180 ms apart).</p></section><section class="card" data-k="B" data-order='['B-part-arrow-stem', 'B-part-arrow-head', 'B-part-seg-1', 'B-part-seg-2', 'B-part-seg-3']'>
+<h2><span>B</span>Progress Arrow</h2><p class="why">A plain download arrow over a three-segment progress bar that is still filling: says download, says segments.</p>
+<div class="row dark"><figure><button class="replay" title="Replay opening animation"><svg viewBox="0 0 1024 1024" width="256" height="256" id="live-B">
+<rect id="tile" width="1024" height="1024" rx="224" fill="#e5a13a"/>
+<g id="mark" color="#1c1205" transform="translate(89.6 89.6) scale(3.3)">
+<path id="B-part-arrow-stem" d="M128 43V149" stroke="currentColor" stroke-width="26" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+<path id="B-part-arrow-head" d="M76 101L128 153L180 101" stroke="currentColor" stroke-width="26" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+<rect id="B-part-seg-1" x="44" y="194" width="54" height="32" rx="16" fill="currentColor"/>
+<rect id="B-part-seg-2" x="110" y="194" width="54" height="32" rx="16" fill="currentColor"/>
+<rect id="B-part-seg-3" x="176" y="194" width="36" height="32" rx="16" fill="currentColor"/>
+</g></svg>
+</button><figcaption>256 (click to replay)</figcaption></figure><figure><svg width="48" height="48"><use href="#t-B"/></svg><figcaption>48</figcaption></figure><figure><svg width="32" height="32"><use href="#t-B"/></svg><figcaption>32</figcaption></figure><figure><svg width="16" height="16"><use href="#t-B"/></svg><figcaption>16</figcaption></figure></div>
+<div class="row light"><figure><svg width="256" height="256"><use href="#t-B"/></svg><figcaption>256</figcaption></figure><figure><svg width="48" height="48"><use href="#t-B"/></svg><figcaption>48</figcaption></figure><figure><svg width="32" height="32"><use href="#t-B"/></svg><figcaption>32</figcaption></figure><figure><svg width="16" height="16"><use href="#t-B"/></svg><figcaption>16</figcaption></figure></div>
+<div class="row mono"><figure class="onlight"><svg width="48" height="48"><use href="#m-B"/></svg><figcaption>1-colour</figcaption></figure><figure class="onlight"><svg width="16" height="16"><use href="#m-B"/></svg><figcaption>16</figcaption></figure><figure class="ondark"><svg width="48" height="48"><use href="#m-B"/></svg><figcaption>reversed</figcaption></figure><figure class="ondark"><svg width="16" height="16"><use href="#m-B"/></svg><figcaption>16</figcaption></figure><figure class="ondark amber"><svg width="32" height="32"><use href="#m-B"/></svg><figcaption>amber</figcaption></figure></div>
+<p class="anim"><b>Opening:</b> Stem drops, head follows, then the three bar segments fill left to right.</p></section><section class="card" data-k="C" data-order='['C-part-d-stem', 'C-part-d-bowl', 'C-part-arrow-shaft', 'C-part-arrow-head']'>
+<h2><span>C</span>D Drop</h2><p class="why">A bold D for DownLite with a down arrow in its counter: the name is the logo, the arrow is the meaning.</p>
+<div class="row dark"><figure><button class="replay" title="Replay opening animation"><svg viewBox="0 0 1024 1024" width="256" height="256" id="live-C">
+<rect id="tile" width="1024" height="1024" rx="224" fill="#e5a13a"/>
+<g id="mark" color="#1c1205" transform="translate(89.6 89.6) scale(3.3)">
+<path id="C-part-d-stem" d="M48 52Q48 36 64 36H82V220H64Q48 220 48 204Z" fill="currentColor"/>
+<path id="C-part-d-bowl" d="M78 52H122A76 76 0 0 1 122 204H78" fill="none" stroke="currentColor" stroke-width="32"/>
+<rect id="C-part-arrow-shaft" x="118" y="82" width="28" height="36" fill="currentColor"/>
+<path id="C-part-arrow-head" d="M96 112 L168 112 L132 164Z" fill="currentColor" stroke="currentColor" stroke-width="4" stroke-linejoin="round"/>
+</g></svg>
+</button><figcaption>256 (click to replay)</figcaption></figure><figure><svg width="48" height="48"><use href="#t-C"/></svg><figcaption>48</figcaption></figure><figure><svg width="32" height="32"><use href="#t-C"/></svg><figcaption>32</figcaption></figure><figure><svg width="16" height="16"><use href="#t-C"/></svg><figcaption>16</figcaption></figure></div>
+<div class="row light"><figure><svg width="256" height="256"><use href="#t-C"/></svg><figcaption>256</figcaption></figure><figure><svg width="48" height="48"><use href="#t-C"/></svg><figcaption>48</figcaption></figure><figure><svg width="32" height="32"><use href="#t-C"/></svg><figcaption>32</figcaption></figure><figure><svg width="16" height="16"><use href="#t-C"/></svg><figcaption>16</figcaption></figure></div>
+<div class="row mono"><figure class="onlight"><svg width="48" height="48"><use href="#m-C"/></svg><figcaption>1-colour</figcaption></figure><figure class="onlight"><svg width="16" height="16"><use href="#m-C"/></svg><figcaption>16</figcaption></figure><figure class="ondark"><svg width="48" height="48"><use href="#m-C"/></svg><figcaption>reversed</figcaption></figure><figure class="ondark"><svg width="16" height="16"><use href="#m-C"/></svg><figcaption>16</figcaption></figure><figure class="ondark amber"><svg width="32" height="32"><use href="#m-C"/></svg><figcaption>amber</figcaption></figure></div>
+<p class="anim"><b>Opening:</b> Stem rises, bowl sweeps round it to form the D, then the arrow drops into the counter.</p></section><section class="card" data-k="D" data-order='['D-part-piece-1', 'D-part-piece-2', 'D-part-piece-3', 'D-part-piece-arrow']'>
+<h2><span>D</span>Pieces</h2><p class="why">A file built from four blocks; three have arrived and the arrow marks the last one landing: segments and torrent pieces assembling.</p>
+<div class="row dark"><figure><button class="replay" title="Replay opening animation"><svg viewBox="0 0 1024 1024" width="256" height="256" id="live-D">
+<rect id="tile" width="1024" height="1024" rx="224" fill="#e5a13a"/>
+<g id="mark" color="#1c1205" transform="translate(89.6 89.6) scale(3.3)">
+<rect id="D-part-piece-1" x="40" y="40" width="80" height="80" rx="18" fill="currentColor"/>
+<rect id="D-part-piece-2" x="136" y="40" width="80" height="80" rx="18" fill="currentColor"/>
+<rect id="D-part-piece-3" x="40" y="136" width="80" height="80" rx="18" fill="currentColor"/>
+<path id="D-part-piece-arrow" d="M164 142 L188 142 L188 172 L212 172 L176 208 L140 172 L164 172Z" fill="currentColor" stroke="currentColor" stroke-width="8" stroke-linejoin="round"/>
+</g></svg>
+</button><figcaption>256 (click to replay)</figcaption></figure><figure><svg width="48" height="48"><use href="#t-D"/></svg><figcaption>48</figcaption></figure><figure><svg width="32" height="32"><use href="#t-D"/></svg><figcaption>32</figcaption></figure><figure><svg width="16" height="16"><use href="#t-D"/></svg><figcaption>16</figcaption></figure></div>
+<div class="row light"><figure><svg width="256" height="256"><use href="#t-D"/></svg><figcaption>256</figcaption></figure><figure><svg width="48" height="48"><use href="#t-D"/></svg><figcaption>48</figcaption></figure><figure><svg width="32" height="32"><use href="#t-D"/></svg><figcaption>32</figcaption></figure><figure><svg width="16" height="16"><use href="#t-D"/></svg><figcaption>16</figcaption></figure></div>
+<div class="row mono"><figure class="onlight"><svg width="48" height="48"><use href="#m-D"/></svg><figcaption>1-colour</figcaption></figure><figure class="onlight"><svg width="16" height="16"><use href="#m-D"/></svg><figcaption>16</figcaption></figure><figure class="ondark"><svg width="48" height="48"><use href="#m-D"/></svg><figcaption>reversed</figcaption></figure><figure class="ondark"><svg width="16" height="16"><use href="#m-D"/></svg><figcaption>16</figcaption></figure><figure class="ondark amber"><svg width="32" height="32"><use href="#m-D"/></svg><figcaption>amber</figcaption></figure></div>
+<p class="anim"><b>Opening:</b> Pieces pop in 1, 2, 3 (clockwise from top left), then the arrow drops into the last slot.</p></section></div>
+<script>
+function play(card){const o=JSON.parse(card.dataset.order.replace(/'/g,'"'));o.forEach((id,i)=>{const e=document.getElementById(id);if(!e)return;e.style.animation='none';e.getBoundingClientRect();e.style.animation='pop .45s cubic-bezier(.2,.8,.3,1) '+(i*.18)+'s both'})}
+document.querySelectorAll('.card').forEach(c=>{c.querySelector('.replay').onclick=()=>play(c);play(c)});
+</script></body></html>

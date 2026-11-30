@@ -109,6 +109,9 @@ pub struct TorrentHub {
     pending: Mutex<HashMap<String, Pending>>,
     /// Last byte counters per "hash addr", to turn them into speeds.
     peer_counters: Mutex<HashMap<String, (u64, u64, Instant, u64, u64)>>,
+    /// The list as last sent to the window (JSON), so the ticker can skip
+    /// sending the same idle list every second.
+    last_sent: Mutex<Vec<u8>>,
 }
 
 impl TorrentHub {
@@ -122,6 +125,7 @@ impl TorrentHub {
             meta: Mutex::new(meta),
             pending: Mutex::new(HashMap::new()),
             peer_counters: Mutex::new(HashMap::new()),
+            last_sent: Mutex::new(Vec::new()),
         });
         // Torrents from the last run: bring the session back up to restore them.
         if !hub.meta.lock().unwrap().is_empty() {
@@ -630,8 +634,10 @@ impl TorrentHub {
         }
     }
 
-    fn emit(&self) {
-        let _ = self.app.emit("torrents:update", self.list());
+    pub(crate) fn emit(&self) {
+        let list = self.list();
+        *self.last_sent.lock().unwrap() = serde_json::to_vec(&list).unwrap_or_default();
+        let _ = self.app.emit("torrents:update", list);
     }
 
     /// Once a second: push the list to the window, stamp finished torrents,
@@ -680,7 +686,18 @@ impl TorrentHub {
                 let list = self.list();
                 if !(list.is_empty() && was_empty) {
                     was_empty = list.is_empty();
-                    let _ = self.app.emit("torrents:update", list);
+                    // Nothing changed (all paused or finished): don't resend.
+                    // Window hidden or minimised: skip, it catches up on focus.
+                    let bytes = serde_json::to_vec(&list).unwrap_or_default();
+                    let same = *self.last_sent.lock().unwrap() == bytes;
+                    if !same {
+                        if crate::ui_visible(&self.app) {
+                            *self.last_sent.lock().unwrap() = bytes;
+                            let _ = self.app.emit("torrents:update", list);
+                        } else {
+                            crate::mark_ui_behind();
+                        }
+                    }
                 }
             }
         });

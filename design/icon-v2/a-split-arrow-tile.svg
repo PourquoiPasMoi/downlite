@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024"><title>DownLite - Split Arrow</title>
+<rect id="tile" width="1024" height="1024" rx="224" fill="#e5a13a"/>
+<g id="mark" color="#1c1205" transform="translate(89.6 89.6) scale(3.3)">
+<path id="part-slice-left" d="M88 24 L106 24 L106 164 L50 108 L88 108Z" fill="currentColor" stroke="currentColor" stroke-width="3" stroke-linejoin="round"/>
+<path id="part-slice-mid" d="M120 24 L136 24 L136 178 L128 186 L120 178Z" fill="currentColor" stroke="currentColor" stroke-width="3" stroke-linejoin="round"/>
+<path id="part-slice-right" d="M150 24 L168 24 L168 108 L206 108 L150 164Z" fill="currentColor" stroke="currentColor" stroke-width="3" stroke-linejoin="round"/>
+<rect id="part-tray" x="50" y="204" width="156" height="28" rx="14" fill="currentColor"/>
+</g></svg>

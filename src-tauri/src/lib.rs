@@ -7,6 +7,7 @@ mod extension;
 mod torrent;
 mod updater;
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
@@ -31,6 +32,34 @@ fn torrent_args<I: IntoIterator<Item = String>>(args: I) -> Vec<String> {
 
 pub(crate) fn take_startup_sources() -> Vec<String> {
     std::mem::take(&mut *STARTUP_SOURCES.lock().unwrap())
+}
+
+/// Progress lists were skipped while the window was hidden or minimised.
+static UI_BEHIND: AtomicBool = AtomicBool::new(false);
+
+/// Is the main window on screen? Progress events are only worth sending
+/// (serialising, crossing into the webview, re-rendering) when it is.
+pub(crate) fn ui_visible(app: &AppHandle) -> bool {
+    app.get_webview_window("main").is_some_and(|w| {
+        w.is_visible().unwrap_or(true) && !w.is_minimized().unwrap_or(false)
+    })
+}
+
+pub(crate) fn mark_ui_behind() {
+    UI_BEHIND.store(true, Ordering::Relaxed);
+}
+
+/// The window is back: send the current lists once.
+fn catch_up_ui(app: &AppHandle) {
+    if !UI_BEHIND.swap(false, Ordering::Relaxed) {
+        return;
+    }
+    if let Some(mgr) = app.try_state::<Arc<DownloadManager>>() {
+        let _ = app.emit("downloads:update", mgr.list());
+    }
+    if let Some(hub) = app.try_state::<Arc<TorrentHub>>() {
+        hub.emit();
+    }
 }
 
 /// Windows notification, when turned on in settings.
@@ -69,7 +98,11 @@ impl EngineEvents for HostEvents {
             };
             let _ = tray.set_tooltip(Some(tip));
         }
-        let _ = self.app.emit("downloads:update", list);
+        if ui_visible(&self.app) {
+            let _ = self.app.emit("downloads:update", list);
+        } else {
+            mark_ui_behind();
+        }
     }
 
     fn finished(&self, d: &DownloadView) {
@@ -316,6 +349,9 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(|window, event| {
+            if let WindowEvent::Focused(true) = event {
+                catch_up_ui(window.app_handle());
+            }
             if let WindowEvent::CloseRequested { api, .. } = event {
                 let to_tray = window
                     .app_handle()

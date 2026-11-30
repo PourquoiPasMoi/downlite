@@ -14,8 +14,8 @@
         "title": "DownLite",
         "width": 1100,
         "height": 680,
-        "minWidth": 760,
-        "minHeight": 440,
+        "minWidth": 720,
+        "minHeight": 480,
         "decorations": false,
         "shadow": true,
         "visible": false

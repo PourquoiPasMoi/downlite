@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024"><title>DownLite - Pieces</title>
+<rect id="tile" width="1024" height="1024" rx="224" fill="#e5a13a"/>
+<g id="mark" color="#1c1205" transform="translate(89.6 89.6) scale(3.3)">
+<rect id="part-piece-1" x="40" y="40" width="80" height="80" rx="18" fill="currentColor"/>
+<rect id="part-piece-2" x="136" y="40" width="80" height="80" rx="18" fill="currentColor"/>
+<rect id="part-piece-3" x="40" y="136" width="80" height="80" rx="18" fill="currentColor"/>
+<path id="part-piece-arrow" d="M164 142 L188 142 L188 172 L212 172 L176 208 L140 172 L164 172Z" fill="currentColor" stroke="currentColor" stroke-width="8" stroke-linejoin="round"/>
+</g></svg>

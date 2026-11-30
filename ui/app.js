@@ -85,7 +85,50 @@ function esc(s) {
   return String(s ?? "").replace(/[&<>"']/g, (c) =>
     ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 }
-const icon = (name) => `<svg class="i"><use href="#i-${name}"/></svg>`;
+// Icons are inlined from their <symbol>, so parts with a class (a trash lid,
+// a clock hand) can move on hover. One cached string per icon.
+const ICONS = new Map();
+function iconInner(name) {
+  if (!ICONS.has(name)) ICONS.set(name, document.getElementById(`i-${name}`)?.innerHTML ?? "");
+  return ICONS.get(name);
+}
+const icon = (name) => `<svg class="i" viewBox="0 0 24 24" aria-hidden="true">${iconInner(name)}</svg>`;
+function inlineIcons(root = document) {
+  for (const use of root.querySelectorAll("svg.i > use")) {
+    const name = use.getAttribute("href").replace("#i-", "");
+    const svg = use.parentNode;
+    svg.setAttribute("viewBox", "0 0 24 24");
+    svg.setAttribute("aria-hidden", "true");
+    svg.innerHTML = iconInner(name);
+  }
+}
+// The app mark lives once, in <template id="logo-tpl">.
+const logoHTML = () => document.getElementById("logo-tpl").innerHTML;
+function stampLogos(root = document) {
+  for (const slot of root.querySelectorAll("[data-logo]")) if (!slot.firstElementChild) slot.innerHTML = logoHTML();
+}
+inlineIcons();
+stampLogos();
+
+// Write to the DOM only when the value changed: a progress tick then costs a
+// few comparisons instead of restyling every row.
+function setText(el, v) {
+  v = v ?? "";
+  if (el._t !== v) { el._t = v; el.textContent = v; }
+}
+function setHTML(el, v) {
+  if (el._h !== v) { el._h = v; el.innerHTML = v; }
+}
+function setTitle(el, v) {
+  v = v ?? "";
+  if (el._ti !== v) { el._ti = v; el.title = v; }
+}
+function setShown(el, on) {
+  if (el._s !== on) { el._s = on; el.style.display = on ? "" : "none"; }
+}
+function setClass(el, v) {
+  if (el._c !== v) { el._c = v; el.className = v; }
+}
 const CATEGORY_ICON = { Compressed: "package", Documents: "doc", Music: "music", Programs: "app", Video: "film", General: "file", Torrents: "magnet" };
 const isTorrent = (d) => d.kind === "torrent";
 const isPending = (d) => d.id.startsWith("tp:");
@@ -144,71 +187,139 @@ function ticksHTML(d) {
     .join("");
 }
 
-function rowHTML(d) {
-  return `<tr data-id="${d.id}">
-    <td class="c-name"><div class="name">${icon(CATEGORY_ICON[d.category] ?? "file")}<span></span></div></td>
-    <td class="c-size num"></td>
-    <td class="c-progress"><div class="status">
+function rowEl(d) {
+  const el = document.createElement("div");
+  el.dataset.id = d.id;
+  el.setAttribute("role", "row");
+  el.innerHTML = `
+    <div class="c-name"><div class="name"><span class="ftype">${icon(CATEGORY_ICON[d.category] ?? "file")}</span><span></span></div></div>
+    <div class="c-size num"></div>
+    <div class="c-progress"><div class="status">
       <div class="status-line"><span class="dot"></span><span class="txt"></span><span class="pct"></span></div>
       <div class="bar"><div class="fill"></div><div class="ticks"></div></div>
-    </div></td>
-    <td class="c-speed num"></td>
-    <td class="c-eta num"></td>
-    <td class="c-date"></td>
-  </tr>`;
+    </div></div>
+    <div class="c-speed num"></div>
+    <div class="c-eta num"></div>
+    <div class="c-date"></div>`;
+  const c = el.children;
+  el._r = {
+    name: el.querySelector(".name > span:last-child"), nameCell: c[0], size: c[1], prog: c[2],
+    dot: el.querySelector(".dot"), txt: el.querySelector(".txt"), pct: el.querySelector(".pct"),
+    bar: el.querySelector(".bar"), fill: el.querySelector(".bar .fill"), ticks: el.querySelector(".ticks"),
+    speed: c[3], eta: c[4], date: c[5],
+  };
+  return el;
 }
 
 /** Update a row in place, so the progress fill slides instead of jumping. */
-function updateRow(tr, d) {
-  tr.className = `st-${visualState(d)}${d.id === state.selected ? " selected" : ""}`;
-  tr.querySelector(".name span").textContent = d.fileName;
-  tr.cells[0].title = d.fileName;
-  tr.cells[1].textContent = sizeText(d);
+function updateRow(el, d) {
+  const r = el._r;
+  setClass(el, `item st-${visualState(d)}${d.id === state.selected ? " selected" : ""}${el._enter ? " enter" : ""}`);
+  setText(r.name, d.fileName);
+  setTitle(r.nameCell, d.fileName);
+  setText(r.size, sizeText(d));
   const p = statusParts(d);
-  tr.querySelector(".dot").style.display = p.dot ? "" : "none";
-  tr.querySelector(".txt").textContent = p.text;
-  tr.querySelector(".pct").textContent = p.pct;
-  tr.cells[2].title = d.status === "error" ? d.error ?? "" : "";
-  const bar = tr.querySelector(".bar");
-  bar.style.display = p.bar ? "" : "none";
-  bar.querySelector(".fill").style.transform = `scaleX(${percent(d) / 100})`;
-  const ticks = bar.querySelector(".ticks");
+  setShown(r.dot, p.dot);
+  setText(r.txt, p.text);
+  setText(r.pct, p.pct);
+  setTitle(r.prog, d.status === "error" ? d.error ?? "" : "");
+  setShown(r.bar, p.bar);
+  const tf = `scaleX(${percent(d) / 100})`;
+  if (r.fill._tf !== tf) { r.fill._tf = tf; r.fill.style.transform = tf; }
   const key = `${d.segments.length}:${d.totalSize}`;
-  if (ticks.dataset.key !== key) { ticks.dataset.key = key; ticks.innerHTML = ticksHTML(d); }
+  if (r.ticks.dataset.key !== key) { r.ticks.dataset.key = key; r.ticks.innerHTML = ticksHTML(d); }
   if (isTorrent(d) && (d.speed || d.uploadSpeed)) {
-    tr.cells[3].innerHTML = `<span class="sp2"><span>↓ ${d.speed ? `${fmtBytes(d.speed)}/s` : "0"}</span><span class="up">↑ ${d.uploadSpeed ? `${fmtBytes(d.uploadSpeed)}/s` : "0"}</span></span>`;
+    r.speed._t = undefined;
+    setHTML(r.speed, `<span class="sp2"><span>↓ ${d.speed ? `${fmtBytes(d.speed)}/s` : "0"}</span><span class="up">↑ ${d.uploadSpeed ? `${fmtBytes(d.uploadSpeed)}/s` : "0"}</span></span>`);
   } else {
-    tr.cells[3].textContent = d.speed ? `${fmtBytes(d.speed)}/s` : "";
+    r.speed._h = undefined;
+    setText(r.speed, d.speed ? `${fmtBytes(d.speed)}/s` : "");
   }
-  tr.cells[4].textContent = fmtTime(d.eta);
-  tr.cells[5].textContent = fmtDate(d.createdAt);
+  setText(r.eta, fmtTime(d.eta));
+  setText(r.date, fmtDate(d.createdAt));
 }
 
+// Renders are batched into one animation frame and skipped while the window
+// is hidden; the list is caught up when it shows again.
+let renderQueued = false;
 function render() {
+  if (renderQueued) return;
+  renderQueued = true;
+  requestAnimationFrame(() => {
+    renderQueued = false;
+    if (document.hidden) { render.stale = true; return; }
+    renderNow();
+  });
+}
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) return;
+  if (render.stale) { render.stale = false; render(); }
+  refresh().catch(() => {});
+});
+
+const rowEls = new Map(); // id -> row element, reused across renders
+const els = {
+  rows: $("#rows"), empty: $("#empty"), emptyTitle: $("#empty-title"), emptyBody: $("#empty-body"),
+  emptyKeys: $("#empty-keys"), addEmpty: $("#btn-add-empty"), total: $("#total-speed"),
+  filters: $$("#sidebar [data-filter]").map((a) => ({ a, f: a.dataset.filter, count: a.querySelector(".count") })),
+};
+let firstRender = true;
+
+function renderNow() {
   const rows = state.items.filter((d) => matches(d, state.filter)).reverse(); // newest first
-  const body = $("#rows");
+  const body = els.rows;
   const ids = rows.map((d) => d.id).join(",");
   if (body.dataset.ids !== ids) {
     body.dataset.ids = ids;
-    body.innerHTML = rows.map(rowHTML).join("");
+    const keep = new Set();
+    let prev = null;
+    for (const d of rows) {
+      let el = rowEls.get(d.id);
+      if (!el) {
+        el = rowEl(d);
+        rowEls.set(d.id, el);
+        if (!firstRender) {
+          el._enter = true; // slide in once, then drop the class
+          setTimeout(() => { el._enter = false; el.classList.remove("enter"); el._c = undefined; }, 400);
+        }
+      }
+      keep.add(d.id);
+      const want = prev ? prev.nextSibling : body.firstChild;
+      if (el !== want) body.insertBefore(el, want);
+      prev = el;
+    }
+    for (const [id, el] of rowEls) {
+      if (!keep.has(id)) {
+        el.remove();
+        if (!state.items.some((x) => x.id === id)) rowEls.delete(id);
+      }
+    }
   }
-  [...body.rows].forEach((tr, i) => updateRow(tr, rows[i]));
+  firstRender = false;
+  for (const d of rows) updateRow(rowEls.get(d.id), d);
 
   const empty = rows.length === 0;
-  $("#empty").classList.toggle("hidden", !empty);
+  els.empty.classList.toggle("hidden", !empty);
   if (empty) {
-    const label = $(`#sidebar a[data-filter="${state.filter}"] span`)?.textContent;
-    $("#empty-title").textContent = state.items.length === 0 ? "No downloads yet" : `Nothing in ${label}`;
-    $("#btn-add-empty").classList.toggle("hidden", state.items.length > 0);
+    const label = els.filters.find((x) => x.f === state.filter)?.a.querySelector(".nav-label")?.textContent;
+    const none = state.items.length === 0;
+    setText(els.emptyTitle, none ? "No downloads yet" : `Nothing in ${label}`);
+    setText(els.emptyBody, none
+      ? "Paste a link or magnet link anywhere in this window, drop a .torrent file here, or send one from the browser extension"
+      : "Downloads in this group show up here");
+    els.addEmpty.classList.toggle("hidden", !none);
+    els.emptyKeys.classList.toggle("hidden", !none);
   }
 
-  $$("#sidebar a").forEach((a) => {
-    const n = state.items.filter((d) => matches(d, a.dataset.filter)).length;
-    a.querySelector(".count").textContent = n || "";
-  });
-
-  const total = state.items.reduce((s, d) => s + (d.speed || 0), 0);
-  $("#total-speed").innerHTML = total ? `${icon("down")}${fmtBytes(total)}/s` : "";
+  // counts per filter in one pass over the list
+  const counts = Object.fromEntries(els.filters.map((x) => [x.f, 0]));
+  let total = 0;
+  for (const d of state.items) {
+    total += d.speed || 0;
+    for (const x of els.filters) if (matches(d, x.f)) counts[x.f]++;
+  }
+  for (const x of els.filters) setText(x.count, counts[x.f] ? String(counts[x.f]) : "");
+  setHTML(els.total, total ? `${icon("down")}${fmtBytes(total)}/s` : "");
 
   renderDetails();
   updateButtons();
@@ -218,8 +329,8 @@ function renderDetails() {
   const d = selectedItem();
   $("#details").classList.toggle("hidden", !d);
   if (!d) return;
-  $("#d-name").textContent = d.fileName;
-  $("#d-name").title = d.fileName;
+  setText($("#d-name"), d.fileName);
+  setTitle($("#d-name"), d.fileName);
   const label = {
     downloading: d.speed ? `${fmtBytes(d.speed)}/s${d.eta != null ? ` · ${fmtTime(d.eta)} left` : ""}` : "Downloading",
     connecting: "Connecting",
@@ -228,49 +339,52 @@ function renderDetails() {
     completed: "Complete",
     error: d.error ? `Failed: ${d.error}` : "Failed",
   }[d.status];
-  $("#d-state").textContent = d.stopping ? "Stopping" : d.seeding ? `Seeding · ${fmtBytes(d.uploadSpeed)}/s up` : label;
-  $("#d-state").title = d.error ?? "";
+  setText($("#d-state"), d.stopping ? "Stopping" : d.seeding ? `Seeding · ${fmtBytes(d.uploadSpeed)}/s up` : label);
+  setTitle($("#d-state"), d.error ?? "");
   const torrent = isTorrent(d);
   $(".facts").classList.toggle("is-torrent", torrent);
-  $("#d-url-label").textContent = torrent ? "Source" : "Address";
-  $("#d-url").textContent = d.url;
-  $("#d-url").title = d.url;
+  setText($("#d-url-label"), torrent ? "Source" : "Address");
+  setText($("#d-url"), d.url);
+  setTitle($("#d-url"), d.url);
   const path = torrent ? d.saveDir : `${d.saveDir}\\${d.fileName}`;
-  $("#d-path").textContent = path;
-  $("#d-path").title = path;
-  $("#d-resume-label").textContent = torrent ? "Peers" : "Resume";
-  $("#d-resume").textContent = torrent
+  setText($("#d-path"), path);
+  setTitle($("#d-path"), path);
+  setText($("#d-resume-label"), torrent ? "Peers" : "Resume");
+  setText($("#d-resume"), torrent
     ? `${d.connections} connected · ${d.seeds} seeds · ${d.peersSeen} found`
-    : d.resumable ? "Supported" : "Not supported, one connection, restarts from zero";
+    : d.resumable ? "Supported" : "Not supported, one connection, restarts from zero");
   if (torrent) {
-    $("#d-speeds").textContent = `↓ ${fmtBytes(d.speed)}/s   ↑ ${fmtBytes(d.uploadSpeed)}/s`;
-    $("#d-upload").textContent = `${fmtBytes(d.uploaded)} uploaded`;
+    setText($("#d-speeds"), `↓ ${fmtBytes(d.speed)}/s   ↑ ${fmtBytes(d.uploadSpeed)}/s`);
+    setText($("#d-upload"), `${fmtBytes(d.uploaded)} uploaded`);
   }
   $("#d-peers").classList.toggle("hidden", !torrent || isPending(d));
   const seedBtn = $("#d-seed");
   const canSeed = torrent && d.status === "completed";
   seedBtn.classList.toggle("hidden", !canSeed);
-  if (canSeed) seedBtn.querySelector("span").textContent = d.seeding ? "Stop seeding" : "Start seeding";
-  $("#flow-legend").innerHTML = torrent
+  if (canSeed) {
+    setText(seedBtn.querySelector("span"), d.seeding ? "Stop seeding" : "Start seeding");
+    setTitle(seedBtn, d.seeding ? "Stop seeding" : "Start seeding");
+  }
+  setHTML($("#flow-legend"), torrent
     ? `<i class="sw sw-total"></i>download <i class="sw sw-up"></i>upload`
-    : `<i class="sw sw-total"></i>total <i class="sw sw-conn"></i>each connection`;
+    : `<i class="sw sw-total"></i>total <i class="sw sw-conn"></i>each connection`);
   if (torrent && Peers.id !== d.id) Peers.select(d);
   $("#d-open").disabled = d.status !== "completed";
   $("#d-url-btn").classList.toggle("hidden", torrent);
   $("#d-url-btn").disabled = isActive(d) || d.status === "completed";
 
   const total = d.totalSize || 0;
-  $("#d-map-title").textContent = torrent ? "Files" : "File map";
+  setText($("#d-map-title"), torrent ? "Files" : "File map");
   const n = d.segments.length;
-  $("#d-conns").textContent = torrent
+  setText($("#d-conns"), torrent
     ? `${n} file${n === 1 ? "" : "s"}${isActive(d) ? ` · ${d.connections} peers` : ""}`
-    : isActive(d) ? `${d.connections} connections · ${n} segments` : `${n} segments`;
-  $("#d-progress").textContent = total ? `${fmtBytes(d.downloaded)} · ${percent(d).toFixed(1)}%` : fmtBytes(d.downloaded);
-  $("#d-total").textContent = total ? fmtBytes(total) : "";
+    : isActive(d) ? `${d.connections} connections · ${n} segments` : `${n} segments`);
+  setText($("#d-progress"), total ? `${fmtBytes(d.downloaded)} · ${percent(d).toFixed(1)}%` : fmtBytes(d.downloaded));
+  setText($("#d-total"), total ? fmtBytes(total) : "");
 
   $(".filemap").classList.toggle("hidden", !total || d.segments.length === 0);
   Flow.select(d.id, isActive(d) || !!d.seeding);
-  $("#flow-pct").textContent = total ? `${percent(d).toFixed(1)}%` : "";
+  setText($("#flow-pct"), total ? `${percent(d).toFixed(1)}%` : "");
 
   // File map: one block per segment, filled from its start; the bright line
   // is where a connection is writing right now.
@@ -316,9 +430,16 @@ function renderScheduleBadge() {
 function toast(msg) {
   const t = $("#toast");
   t.textContent = msg;
-  t.classList.remove("hidden");
+  t.classList.remove("hidden", "out");
+  t.style.animation = "none";
+  void t.offsetWidth; // restart the entrance for a new message
+  t.style.animation = "";
   clearTimeout(toast._t);
-  toast._t = setTimeout(() => t.classList.add("hidden"), 4000);
+  clearTimeout(toast._h);
+  toast._t = setTimeout(() => {
+    t.classList.add("out");
+    toast._h = setTimeout(() => t.classList.add("hidden"), 200);
+  }, 4000);
 }
 async function guard(p) {
   try { return await p; } catch (e) { toast(String(e)); return undefined; }
@@ -337,13 +458,13 @@ const actions = {
 };
 
 $("#rows").addEventListener("click", (e) => {
-  const tr = e.target.closest("tr");
+  const tr = e.target.closest("[data-id]");
   if (!tr) return;
   state.selected = tr.dataset.id;
   render();
 });
 $("#rows").addEventListener("dblclick", (e) => {
-  const tr = e.target.closest("tr");
+  const tr = e.target.closest("[data-id]");
   const d = tr && state.items.find((x) => x.id === tr.dataset.id);
   if (!d) return;
   if (d.status === "completed") actions.open(d);
@@ -354,11 +475,11 @@ $("#rows").addEventListener("dblclick", (e) => {
 // Right-click menu
 const ctx = $("#ctx");
 $("#rows").addEventListener("contextmenu", (e) => {
-  const tr = e.target.closest("tr");
+  const tr = e.target.closest("[data-id]");
   if (!tr) return;
   e.preventDefault();
   state.selected = tr.dataset.id;
-  render();
+  renderNow();
   const d = selectedItem();
   const enable = {
     open: d.status === "completed",
@@ -387,9 +508,9 @@ ctx.addEventListener("click", (e) => {
 document.addEventListener("click", (e) => { if (!ctx.contains(e.target)) ctx.classList.add("hidden"); });
 window.addEventListener("blur", () => ctx.classList.add("hidden"));
 
-$$("#sidebar a").forEach((a) =>
+$$("#sidebar [data-filter]").forEach((a) =>
   a.addEventListener("click", () => {
-    $$("#sidebar a").forEach((x) => x.classList.remove("active"));
+    $$("#sidebar [data-filter]").forEach((x) => x.classList.remove("active"));
     a.classList.add("active");
     state.filter = a.dataset.filter;
     render();
@@ -398,9 +519,13 @@ $$("#sidebar a").forEach((a) =>
 $("#btn-resume").onclick = () => selectedItem() && actions.resume(selectedItem());
 $("#btn-stop").onclick = () => selectedItem() && actions.stop(selectedItem());
 const allMenu = $("#allmenu");
-$("#btn-all").onclick = (e) => { e.stopPropagation(); allMenu.classList.toggle("hidden"); };
-allMenu.addEventListener("click", () => allMenu.classList.add("hidden"));
-document.addEventListener("click", (e) => { if (!e.target.closest(".menu-wrap")) allMenu.classList.add("hidden"); });
+const setAllMenu = (open) => {
+  allMenu.classList.toggle("hidden", !open);
+  $("#btn-all").setAttribute("aria-expanded", String(open));
+};
+$("#btn-all").onclick = (e) => { e.stopPropagation(); setAllMenu(allMenu.classList.contains("hidden")); };
+allMenu.addEventListener("click", () => setAllMenu(false));
+document.addEventListener("click", (e) => { if (!e.target.closest(".menu-wrap")) setAllMenu(false); });
 $("#sched-badge").onclick = () => $("#btn-scheduler").click();
 $("#btn-resume-all").onclick = () => guard(api.startAll());
 $("#btn-stop-all").onclick = () => guard(api.stopAll());
@@ -431,7 +556,7 @@ const Peers = (() => {
   }
   async function poll() {
     const d = selectedItem();
-    if (busy || !d || !isTorrent(d) || isPending(d) || $("#details").classList.contains("hidden")) return;
+    if (busy || document.hidden || !d || !isTorrent(d) || isPending(d) || $("#details").classList.contains("hidden")) return;
     const live = ["downloading", "connecting"].includes(d.status) || d.seeding;
     $("#d-refresh-peers").disabled = !live;
     if (!live) {
@@ -730,11 +855,11 @@ $("#btn-settings").onclick = async () => {
 };
 let openSection = "general";
 function showSection(name) {
-  $$("#set-nav a").forEach((a) => a.classList.toggle("active", a.dataset.sec === name));
+  $$("#set-nav [data-sec]").forEach((a) => a.classList.toggle("active", a.dataset.sec === name));
   $$(".set-sec").forEach((sec) => sec.classList.toggle("hidden", sec.dataset.sec !== name));
   if (name === "extension") Ext.show();
 }
-$$("#set-nav a").forEach((a) => (a.onclick = () => showSection(a.dataset.sec)));
+$$("#set-nav [data-sec]").forEach((a) => (a.onclick = () => showSection(a.dataset.sec)));
 async function renderMagnetState() {
   const st = await guard(api.magnetStatus());
   if (!st) return;
@@ -784,7 +909,17 @@ document.addEventListener("keydown", (e) => {
   else if (e.key === "Delete" && d) openDelete(d);
   else if (e.key === " " && d && canStop(d)) { e.preventDefault(); actions.stop(d); }
   else if (e.key === "Enter" && d) { if (canResume(d)) actions.resume(d); else if (d.status === "completed") actions.open(d); }
-  else if (e.key === "Escape") { ctx.classList.add("hidden"); allMenu.classList.add("hidden"); }
+  else if (e.key === "Escape") { ctx.classList.add("hidden"); setAllMenu(false); }
+  else if ((e.key === "ArrowDown" || e.key === "ArrowUp") && !e.target.closest("input, textarea, select")) {
+    const order = [...els.rows.children].map((x) => x.dataset.id);
+    if (!order.length) return;
+    e.preventDefault();
+    const i = order.indexOf(state.selected);
+    const next = i < 0 ? 0 : Math.max(0, Math.min(order.length - 1, i + (e.key === "ArrowDown" ? 1 : -1)));
+    state.selected = order[next];
+    renderNow();
+    rowEls.get(state.selected)?.scrollIntoView({ block: "nearest" });
+  }
 });
 document.addEventListener("paste", (e) => {
   if (document.querySelector("dialog[open]")) return;
@@ -814,15 +949,24 @@ listen("torrents:update", (e) => {
 Flow.attach($("#flow-canvas"));
 
 // ---------- resizable bottom panel ----------
+// The panel keeps its share of the window height, so it grows with a
+// maximised window and shrinks with a small one. Drag to change the share,
+// double-click to reset it.
 (() => {
   const panel = $("#details");
   const handle = $("#details-resizer");
-  const DEFAULT = 340;
-  const clamp = (h) => Math.round(Math.max(160, Math.min(window.innerHeight - 180, h)));
-  const apply = (h) => panel.style.setProperty("--details-h", `${clamp(h)}px`);
-  let saved = DEFAULT;
-  try { saved = Number(localStorage.getItem("downlite.detailsHeight")) || DEFAULT; } catch {}
-  apply(saved);
+  const DEFAULT = 0.5;
+  const KEY = "downlite.detailsShare";
+  // leave room for the title bar, the list header and about three rows
+  const clamp = (h) => Math.round(Math.max(200, Math.min(window.innerHeight - 240, h)));
+  let share = DEFAULT;
+  let chosen = false;
+  try { const v = Number(localStorage.getItem(KEY)); if (v > 0.15 && v < 0.9) { share = v; chosen = true; } } catch {}
+  const apply = () => {
+    const h = share * window.innerHeight;
+    panel.style.setProperty("--details-h", `${clamp(chosen ? h : Math.min(Math.max(h, 320), 600))}px`);
+  };
+  apply();
 
   handle.addEventListener("pointerdown", (e) => {
     e.preventDefault();
@@ -831,21 +975,33 @@ Flow.attach($("#flow-canvas"));
     document.body.classList.add("resizing");
     const startY = e.clientY;
     const startH = panel.getBoundingClientRect().height;
-    const move = (ev) => apply(startH + (startY - ev.clientY));
+    const move = (ev) => {
+      const h = clamp(startH + (startY - ev.clientY));
+      share = h / window.innerHeight;
+      chosen = true;
+      panel.style.setProperty("--details-h", `${h}px`);
+    };
     const up = () => {
       handle.removeEventListener("pointermove", move);
       handle.classList.remove("dragging");
       document.body.classList.remove("resizing");
-      try { localStorage.setItem("downlite.detailsHeight", String(panel.getBoundingClientRect().height)); } catch {}
+      try { localStorage.setItem(KEY, share.toFixed(3)); } catch {}
     };
     handle.addEventListener("pointermove", move);
     handle.addEventListener("pointerup", up, { once: true });
   });
   handle.addEventListener("dblclick", () => {
-    apply(DEFAULT);
-    try { localStorage.removeItem("downlite.detailsHeight"); } catch {}
+    share = DEFAULT;
+    chosen = false;
+    apply();
+    try { localStorage.removeItem(KEY); } catch {}
   });
-  window.addEventListener("resize", () => apply(panel.getBoundingClientRect().height));
+  let queued = false;
+  window.addEventListener("resize", () => {
+    if (queued) return;
+    queued = true;
+    requestAnimationFrame(() => { queued = false; apply(); });
+  });
 })();
 listen("external:add", (e) => {
   const d = e.payload;
@@ -882,7 +1038,9 @@ async function windowAction(action) {
 $("#win-min").onclick = () => windowAction("minimize");
 $("#win-max").onclick = () => windowAction("maximize");
 $("#win-close").onclick = () => windowAction("close");
-window.addEventListener("resize", () => windowAction("state"));
+// ask for the maximised state once the resize settles, not on every pixel
+let stateTimer = 0;
+window.addEventListener("resize", () => { clearTimeout(stateTimer); stateTimer = setTimeout(() => windowAction("state"), 150); });
 windowAction("state");
 
 // ---------- updates (latest GitHub release) ----------
@@ -966,34 +1124,43 @@ setTimeout(() => checkForUpdates({ quiet: true }), 4000);
 setInterval(() => checkForUpdates({ quiet: true }), 6 * 3600 * 1000);
 
 // ---------- opening animation ----------
+// The parts of the mark animate in CSS (styles.css, "opening animation"); here
+// the name is split into letters, then the built mark flies onto the small
+// one in the title bar (FLIP) and the app rises in behind it.
 (() => {
   const splash = $("#splash");
   const body = document.body;
+  const brand = $("#brand-mark");
   const finish = () => {
-    body.classList.remove("booting");
+    body.classList.remove("booting", "entering");
     splash.remove();
   };
   if (matchMedia("(prefers-reduced-motion: reduce)").matches) return finish();
+  const word = $("#splash-word");
+  word.innerHTML = [...word.textContent].map((ch, i) =>
+    `<span style="animation-delay:${560 + i * 30}ms">${esc(ch)}</span>`).join("");
+  const safety = setTimeout(finish, 4000); // never leave the app hidden
 
   setTimeout(() => {
-    // Fly the big mark onto the small one in the title bar (FLIP).
     const mark = $("#splash-mark");
     const from = mark.getBoundingClientRect();
-    const to = $(".brand-mark").getBoundingClientRect();
+    const to = brand.getBoundingClientRect();
     splash.classList.add("leaving");
-    const s = to.width / from.width;
-    mark.style.transform = `translate(${to.left - from.left}px, ${to.top - from.top}px) scale(${s})`;
-    mark.style.borderRadius = `${6 / s}px`;
+    mark.style.transform = `translate(${to.left - from.left}px, ${to.top - from.top}px) scale(${to.width / from.width})`;
     setTimeout(() => {
+      // the mark has landed: the title-bar copy takes over and settles
       body.classList.remove("booting");
       body.classList.add("entering");
+      brand.classList.add("settle");
       splash.classList.add("done");
-    }, 420);
+    }, 440);
     setTimeout(() => {
+      clearTimeout(safety);
       splash.remove();
       body.classList.remove("entering");
+      brand.classList.remove("settle");
     }, 1000);
-  }, 1250);
+  }, 1150);
 })();
 
 // ---------- settings → browser extension: status and step-by-step tour ----------
@@ -1007,7 +1174,7 @@ const Ext = (() => {
   const bar = (addr, hl = false) =>
     `<div class="mock-bar"><i></i><i></i><i></i><span class="mock-addr${hl ? " hl" : ""}">${addr}</span></div>`;
   const cursor = (x, y) => `<span class="mock-cursor" style="left:${x};top:${y}"></span>`;
-  const mark = `<span class="mock-ico">${icon("mark")}</span>`;
+  const mark = `<span class="mock-ico">${logoHTML()}</span>`;
   const extHeader = (devOn, devHl) => `
     <div class="mock-row"><span class="mock-title">Extensions</span><span class="grow"></span>
       <span class="mock-muted">Developer mode</span><span class="mock-toggle${devOn ? " on" : ""}${devHl ? " hl" : ""}"></span></div>`;

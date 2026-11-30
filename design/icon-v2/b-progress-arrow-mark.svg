@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256"><title>DownLite - Progress Arrow</title>
+<g id="mark" color="#1c1205">
+<path id="part-arrow-stem" d="M128 43V149" stroke="currentColor" stroke-width="26" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+<path id="part-arrow-head" d="M76 101L128 153L180 101" stroke="currentColor" stroke-width="26" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+<rect id="part-seg-1" x="44" y="194" width="54" height="32" rx="16" fill="currentColor"/>
+<rect id="part-seg-2" x="110" y="194" width="54" height="32" rx="16" fill="currentColor"/>
+<rect id="part-seg-3" x="176" y="194" width="36" height="32" rx="16" fill="currentColor"/>
+</g></svg>

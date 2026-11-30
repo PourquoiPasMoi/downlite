@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><title>DownLite - Pieces (32px cut)</title>
+<rect width="32" height="32" rx="6" fill="#e5a13a"/>
+<g fill="#1c1205">
+<rect x="3" y="3" width="11" height="11" rx="2"/>
+<rect x="18" y="3" width="11" height="11" rx="2"/>
+<rect x="3" y="18" width="11" height="11" rx="2"/>
+<path d="M21 18 L26 18 L26 23 L29 23 L29 24 L28 24 L28 25 L27 25 L27 26 L26 26 L26 27 L25 27 L25 28 L24 28 L24 29 L23 29 L23 28 L22 28 L22 27 L21 27 L21 26 L20 26 L20 25 L19 25 L19 24 L18 24 L18 23 L21 23Z"/>
+</g></svg>
