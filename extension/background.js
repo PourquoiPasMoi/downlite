@@ -43,8 +43,15 @@ function baseName(path) {
   return (path || "").split(/[\/]/).pop();
 }
 
+// Let the app know the extension is installed (shown in its settings).
+async function hello() {
+  try { await fetch(`${APP}/ping`, { signal: AbortSignal.timeout(1500) }); } catch { /* app not running */ }
+}
+chrome.runtime.onStartup.addListener(hello);
+
 // Right-click menu on links and media.
 chrome.runtime.onInstalled.addListener(() => {
+  hello();
   chrome.contextMenus.create({
     id: "downlite-link",
     title: "Download with DownLite",
@@ -54,7 +61,7 @@ chrome.runtime.onInstalled.addListener(() => {
 
 chrome.contextMenus.onClicked.addListener(async (info, tab) => {
   const url = info.linkUrl || info.srcUrl;
-  if (!url || !/^https?:/i.test(url)) return;
+  if (!url || !/^(https?:|magnet:)/i.test(url)) return; // magnet links go to the torrent engine
   const ok = await sendToApp({ url, referrer: info.pageUrl || tab?.url });
   if (!ok) {
     chrome.action.setBadgeText({ text: "off" });

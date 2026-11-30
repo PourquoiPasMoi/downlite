@@ -6,18 +6,18 @@
 
 <p align="center">
   A small, fast download manager for Windows, written in Rust with Tauri.<br />
-  It splits each file across parallel connections, resumes where it stopped, and takes over downloads from your browser.
+  It splits each file across parallel connections, resumes where it stopped, downloads torrents and magnet links, and takes over downloads from your browser.
 </p>
 
 <p align="center">
   <a href="https://github.com/PourquoiPasMoi/downlite/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/PourquoiPasMoi/downlite?color=e5a13a&label=release" /></a>
   <img alt="Windows 10 and 11" src="https://img.shields.io/badge/Windows-10%20%7C%2011-2b2b2e" />
-  <img alt="Size" src="https://img.shields.io/badge/exe-about%204%20MB-2b2b2e" />
+  <img alt="Size" src="https://img.shields.io/badge/exe-about%209%20MB-2b2b2e" />
 </p>
 
 ![DownLite main window in dark mode, with two downloads running and the flow chart open](docs/screenshots/main-dark.png)
 
-The app is a single 4 MB executable that uses about 30 MB of memory. It draws its window with the WebView2 runtime that ships with Windows, so there is no bundled browser.
+The app is a single 9 MB executable that uses about 30 MB of memory. It draws its window with the WebView2 runtime that ships with Windows, so there is no bundled browser.
 
 ## Features
 
@@ -29,6 +29,15 @@ The app is a single 4 MB executable that uses about 30 MB of memory. It draws it
 - Connections that fail are retried with growing pauses. If a server refuses extra connections, the remaining ones take over its work.
 - Partial files are written as sparse files, so starting a 5 GB download does not first fill the disk with zeros.
 - A global speed limit and a limit on how many downloads run at once.
+
+### Torrents
+
+- Paste a magnet link in Add download, drop `.torrent` files on the window, pick one with the "Torrent file" button, or right-click a magnet link in the browser.
+- Torrents show up in the same list, under their own Torrents category. The file map shows each file of the torrent, and the details panel shows connected peers and upload.
+- Torrents are saved in `Downloads\Torrents`. A torrent with several files gets its own folder.
+- A finished torrent stops sharing by default. Turn on seeding in Settings, or resume a finished torrent to share it by hand.
+- Torrents survive restarts and continue where they stopped. The global speed limit applies to them too.
+- The torrent engine is [librqbit](https://github.com/ikatson/rqbit) (Apache-2.0). It only starts once you add a torrent.
 
 ### Organizing
 
@@ -49,7 +58,7 @@ The panel at the bottom shows the selected download. The flow chart plots the la
 
 - Paste an address anywhere in the window, press Ctrl+N, or paste several addresses at once, one per line.
 - "Check address" reads the file name, size and type from the server before you start.
-- Copying a link to a file anywhere in Windows (a `.zip`, `.exe`, `.iso`, `.mp4` and so on) brings up the dialog with the address filled in. Turn this off in Settings.
+- Copying a link to a file anywhere in Windows (a `.zip`, `.exe`, `.iso`, `.mp4` and so on) or a magnet link brings up the dialog with the address filled in. Turn this off in Settings.
 - The browser extension hands downloads from Chrome, Edge or Brave to the app, together with the cookies and referrer, so downloads behind a login still work.
 
 ### Scheduling and background
@@ -78,9 +87,13 @@ There is no installer. Settings and the download list are stored in `%APPDATA%\c
 
 ### Browser extension
 
-1. Open `chrome://extensions` (or `edge://extensions`).
-2. Turn on Developer mode.
-3. Click "Load unpacked" and choose the `extension` folder from this repository.
+The extension is built into the app. Open Settings, then Browser extension, and follow the five steps:
+
+1. "Save extension files" writes it to `Documents\DownLite Extension`.
+2. Open the browser's extensions page (the buttons open Chrome, Edge or Brave for you).
+3. Turn on Developer mode.
+4. Click "Load unpacked" and choose the `DownLite Extension` folder.
+5. Pin it. Its popup says "Connected to DownLite", and the Settings page shows it as connected.
 
 The extension talks to the app on `127.0.0.1:47321`. That endpoint only accepts requests that come from an extension and carry its header, so web pages cannot add downloads. When the app is not running, the browser downloads the file itself.
 

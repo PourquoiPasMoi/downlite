@@ -2,9 +2,11 @@ mod bridge;
 mod clipboard;
 mod commands;
 pub mod engine;
+mod extension;
+mod torrent;
 mod updater;
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Emitter, Manager, WindowEvent};
@@ -14,8 +16,29 @@ use tauri_plugin_notification::NotificationExt;
 use engine::manager::EngineEvents;
 use engine::model::DownloadView;
 use engine::DownloadManager;
+use torrent::TorrentHub;
 
 const TRAY_ID: &str = "main";
+
+/// Magnet links / .torrent files passed on the command line at launch; the
+/// window asks for them once it is ready.
+static STARTUP_SOURCES: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+fn torrent_args<I: IntoIterator<Item = String>>(args: I) -> Vec<String> {
+    args.into_iter().skip(1).filter(|a| torrent::is_torrent_source(a)).collect()
+}
+
+pub(crate) fn take_startup_sources() -> Vec<String> {
+    std::mem::take(&mut *STARTUP_SOURCES.lock().unwrap())
+}
+
+/// Windows notification, when turned on in settings.
+pub(crate) fn notify(app: &AppHandle, title: &str, body: &str) {
+    let on = app.try_state::<Arc<DownloadManager>>().is_some_and(|m| m.settings().notify);
+    if on {
+        let _ = app.notification().builder().title(title).body(body).show();
+    }
+}
 
 /// Bridges engine events to the window, tray and Windows notifications.
 struct HostEvents {
@@ -107,6 +130,10 @@ pub(crate) fn on_clipboard_link(app: &AppHandle, dl: bridge::ExternalDownload) {
 /// download list over and remove the old sign-in entry, so Windows does not
 /// start the app under both names.
 fn migrate_from_old_name(app: &AppHandle) {
+    // Test builds run under another identifier and must not touch a real install.
+    if app.config().identifier != "com.downlite.app" {
+        return;
+    }
     let Ok(new_dir) = app.path().app_data_dir() else { return };
     let Some(old_dir) = new_dir.parent().map(|p| p.join("com.idmlight.app")) else { return };
     if !old_dir.is_dir() || new_dir.join("settings.json").exists() || new_dir.join("downloads.json").exists() {
@@ -152,6 +179,18 @@ pub(crate) fn sync_autostart(app: &AppHandle, enabled: bool) {
 pub(crate) fn on_external_download(app: &AppHandle, dl: bridge::ExternalDownload) {
     let Some(mgr) = app.try_state::<Arc<DownloadManager>>() else { return };
     let mgr = mgr.inner().clone();
+    if !mgr.settings().confirm_browser_downloads && torrent::is_torrent_source(&dl.url) {
+        if let Some(hub) = app.try_state::<Arc<TorrentHub>>() {
+            let hub = hub.inner().clone();
+            let app = app.clone();
+            tauri::async_runtime::spawn(async move {
+                if let Err(e) = hub.add_source(dl.url.clone(), true).await {
+                    notify(&app, "Could not add torrent", &e);
+                }
+            });
+        }
+        return;
+    }
     if mgr.settings().confirm_browser_downloads {
         show_main(app);
         let _ = app.emit("external:add", &dl);
@@ -186,10 +225,17 @@ fn build_tray(app: &tauri::App) -> tauri::Result<()> {
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| {
             let mgr = app.state::<Arc<DownloadManager>>();
+            let hub = app.state::<Arc<TorrentHub>>().inner().clone();
             match event.id.as_ref() {
                 "show" => show_main(app),
-                "resume_all" => mgr.inner().start_all(),
-                "stop_all" => mgr.pause_all(),
+                "resume_all" => {
+                    mgr.inner().start_all();
+                    tauri::async_runtime::spawn(async move { hub.start_all().await });
+                }
+                "stop_all" => {
+                    mgr.pause_all();
+                    tauri::async_runtime::spawn(async move { hub.pause_all().await });
+                }
                 "quit" => app.exit(0),
                 _ => {}
             }
@@ -211,7 +257,19 @@ fn build_tray(app: &tauri::App) -> tauri::Result<()> {
 pub fn run() {
     let app = tauri::Builder::default()
         // Must be first: a second launch just focuses the running window.
-        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| show_main(app)))
+        .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
+            show_main(app);
+            // A magnet link or .torrent opened while the app is running.
+            for source in torrent_args(args) {
+                let _ = app.emit("external:add", bridge::ExternalDownload {
+                    url: source,
+                    referrer: None,
+                    cookies: None,
+                    user_agent: None,
+                    file_name: None,
+                });
+            }
+        }))
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_autostart::init(
@@ -227,8 +285,10 @@ pub fn run() {
                 .download_dir()
                 .or_else(|_| app.path().home_dir().map(|h| h.join("Downloads")))?;
             let events = Box::new(HostEvents { app: app.handle().clone() });
-            let mgr = DownloadManager::new(events, data_dir, downloads);
+            let mgr = DownloadManager::new(events, data_dir.clone(), downloads);
             app.manage(mgr);
+            app.manage(TorrentHub::new(app.handle().clone(), data_dir));
+            *STARTUP_SOURCES.lock().unwrap() = torrent_args(std::env::args());
             build_tray(app)?;
             bridge::start(app.handle().clone());
             clipboard::start(app.handle().clone());
@@ -276,6 +336,14 @@ pub fn run() {
             commands::open_release_page,
             commands::check_update,
             commands::install_update,
+            commands::list_torrents,
+            commands::add_torrent,
+            commands::add_torrent_file,
+            commands::startup_sources,
+            commands::extension_info,
+            commands::save_extension,
+            commands::open_extension_folder,
+            commands::open_browser_extensions,
         ])
         .build(tauri::generate_context!())
         .expect("error while building DownLite");

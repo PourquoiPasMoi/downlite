@@ -135,6 +135,8 @@ pub struct Settings {
     pub monitor_clipboard: bool,
     /// Launch hidden in the tray when Windows starts.
     pub start_with_windows: bool,
+    /// Keep sharing finished torrents with other people (seeding).
+    pub seed_torrents: bool,
     pub schedule: Schedule,
 }
 
@@ -178,6 +180,7 @@ impl Default for Settings {
             confirm_browser_downloads: true,
             monitor_clipboard: true,
             start_with_windows: false,
+            seed_torrents: false,
             schedule: Schedule::default(),
         }
     }

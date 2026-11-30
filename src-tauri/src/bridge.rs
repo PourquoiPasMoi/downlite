@@ -93,14 +93,14 @@ async fn handle(mut sock: TcpStream, app: AppHandle) -> std::io::Result<()> {
 
     match (method.as_str(), path.as_str()) {
         ("GET", "/ping") => {
+            if is_extension(&header("origin").unwrap_or_default()) {
+                crate::extension::mark_seen();
+            }
             let body = format!(r#"{{"app":"downlite","version":"{}"}}"#, env!("CARGO_PKG_VERSION"));
             respond(&mut sock, 200, &body).await
         }
         ("POST", "/add") => {
-            let origin = header("origin").unwrap_or_default();
-            let from_extension = origin.starts_with("chrome-extension://")
-                || origin.starts_with("moz-extension://")
-                || origin.starts_with("extension://"); // Edge / Opera variants
+            let from_extension = is_extension(&header("origin").unwrap_or_default());
             // "x-idml" is what extensions from before the rename send.
             let marked = header("x-downlite").or_else(|| header("x-idml")).as_deref() == Some("1");
             if !from_extension || !marked {
@@ -119,7 +119,12 @@ async fn handle(mut sock: TcpStream, app: AppHandle) -> std::io::Result<()> {
             }
             let body = &data[head_end..(head_end + len).min(data.len())];
             match serde_json::from_slice::<ExternalDownload>(body) {
-                Ok(dl) if dl.url.starts_with("http://") || dl.url.starts_with("https://") => {
+                Ok(dl)
+                    if dl.url.starts_with("http://")
+                        || dl.url.starts_with("https://")
+                        || dl.url.starts_with("magnet:?") =>
+                {
+                    crate::extension::mark_seen();
                     crate::on_external_download(&app, dl);
                     respond(&mut sock, 200, r#"{"ok":true}"#).await
                 }
@@ -128,6 +133,12 @@ async fn handle(mut sock: TcpStream, app: AppHandle) -> std::io::Result<()> {
         }
         _ => respond(&mut sock, if method == "OPTIONS" { 403 } else { 404 }, "{}").await,
     }
+}
+
+fn is_extension(origin: &str) -> bool {
+    origin.starts_with("chrome-extension://")
+        || origin.starts_with("moz-extension://")
+        || origin.starts_with("extension://") // Edge / Opera variants
 }
 
 async fn respond(sock: &mut TcpStream, code: u16, body: &str) -> std::io::Result<()> {

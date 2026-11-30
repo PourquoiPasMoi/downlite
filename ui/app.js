@@ -24,12 +24,24 @@ const api = {
   version: () => invoke("app_version"),
   checkUpdate: () => invoke("check_update"),
   installUpdate: () => invoke("install_update"),
+  listTorrents: () => invoke("list_torrents"),
+  addTorrent: (source, start) => invoke("add_torrent", { source, start }),
+  addTorrentFile: (bytes, start) => invoke("add_torrent_file", { bytes, start }),
+  startupSources: () => invoke("startup_sources"),
+  extInfo: () => invoke("extension_info"),
+  extSave: () => invoke("save_extension"),
+  extOpenFolder: () => invoke("open_extension_folder"),
+  openBrowserExt: (browser) => invoke("open_browser_extensions", { browser }),
 };
-// Events: "downloads:update" (full list) and "external:add" (from the browser).
+// Events: "downloads:update" and "torrents:update" (full lists) and
+// "external:add" (from the browser, the clipboard or a second launch).
 
 const $ = (s) => document.querySelector(s);
 const $$ = (s) => [...document.querySelectorAll(s)];
-const state = { items: [], filter: "all", selected: null, settings: null };
+const state = { items: [], http: [], torrents: [], filter: "all", selected: null, settings: null };
+function mergeItems() {
+  state.items = [...state.http, ...state.torrents].sort((a, b) => a.createdAt - b.createdAt);
+}
 
 // ---------- formatting ----------
 function fmtBytes(n) {
@@ -70,10 +82,17 @@ function esc(s) {
     ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 }
 const icon = (name) => `<svg class="i"><use href="#i-${name}"/></svg>`;
-const CATEGORY_ICON = { Compressed: "package", Documents: "doc", Music: "music", Programs: "app", Video: "film", General: "file" };
+const CATEGORY_ICON = { Compressed: "package", Documents: "doc", Music: "music", Programs: "app", Video: "film", General: "file", Torrents: "magnet" };
+const isTorrent = (d) => d.kind === "torrent";
+const isPending = (d) => d.id.startsWith("tp:");
+// A magnet link, or an address / path of a .torrent file.
+const isTorrentSource = (s) => /^magnet:\?/i.test(s) || /^https?:\/\/[^?#\s]+\.torrent([?#].*)?$/i.test(s);
+const isTorrentPath = (s) => /^[a-z]:\\.+\.torrent$/i.test(s) || /^\\\\.+\.torrent$/i.test(s);
 const isActive = (d) => ["connecting", "downloading"].includes(d.status);
-const canResume = (d) => ["paused", "error"].includes(d.status);
-const canStop = (d) => ["queued", "connecting", "downloading"].includes(d.status) && !d.stopping;
+// a finished torrent can be resumed to share it, and stopped while it shares
+const canResume = (d) => ["paused", "error"].includes(d.status) && !(isPending(d) && d.status === "error")
+  || (isTorrent(d) && d.status === "completed" && !d.seeding);
+const canStop = (d) => (["queued", "connecting", "downloading"].includes(d.status) && !d.stopping) || !!d.seeding;
 function percent(d) {
   if (d.totalSize) return Math.min(100, (d.downloaded / d.totalSize) * 100);
   return d.status === "completed" ? 100 : 0;
@@ -90,7 +109,7 @@ function matches(d, f) {
   return true;
 }
 
-const visualState = (d) => (d.stopping ? "stopping" : d.status);
+const visualState = (d) => (d.stopping ? "stopping" : d.seeding ? "seeding" : d.status);
 
 /** Status cell: [dot] label [pct], plus a bar for anything unfinished. */
 function statusParts(d) {
@@ -98,7 +117,10 @@ function statusParts(d) {
   switch (visualState(d)) {
     case "stopping": return { dot: false, text: "Stopping", pct, bar: true };
     case "downloading": return { dot: false, text: "", pct, bar: true };
-    case "connecting": return { dot: false, text: "Connecting", pct: "", bar: true };
+    case "connecting":
+      if (isTorrent(d)) return { dot: false, text: d.totalSize ? "Checking files" : "Getting file list", pct: "", bar: true };
+      return { dot: false, text: "Connecting", pct: "", bar: true };
+    case "seeding": return { dot: true, text: "Seeding", pct: "", bar: false };
     case "queued": return { dot: false, text: "Queued", pct: d.downloaded ? pct : "", bar: true };
     case "paused": return { dot: false, text: "Stopped", pct: d.totalSize ? pct : "", bar: true };
     case "completed": return { dot: true, text: "Complete", pct: "", bar: false };
@@ -198,21 +220,31 @@ function renderDetails() {
     completed: "Complete",
     error: d.error ? `Failed: ${d.error}` : "Failed",
   }[d.status];
-  $("#d-state").textContent = d.stopping ? "Stopping" : label;
+  $("#d-state").textContent = d.stopping ? "Stopping" : d.seeding ? `Seeding · ${fmtBytes(d.uploadSpeed)}/s up` : label;
   $("#d-state").title = d.error ?? "";
+  const torrent = isTorrent(d);
+  $(".facts").classList.toggle("is-torrent", torrent);
+  $("#d-url-label").textContent = torrent ? "Source" : "Address";
   $("#d-url").textContent = d.url;
   $("#d-url").title = d.url;
-  const path = `${d.saveDir}\\${d.fileName}`;
+  const path = torrent ? d.saveDir : `${d.saveDir}\\${d.fileName}`;
   $("#d-path").textContent = path;
   $("#d-path").title = path;
-  $("#d-resume").textContent = d.resumable ? "Supported" : "Not supported, one connection, restarts from zero";
+  $("#d-resume-label").textContent = torrent ? "Peers" : "Resume";
+  $("#d-resume").textContent = torrent
+    ? `${d.connections} connected · ${d.peersSeen} found`
+    : d.resumable ? "Supported" : "Not supported, one connection, restarts from zero";
+  if (torrent) $("#d-upload").textContent = `${fmtBytes(d.uploadSpeed)}/s · ${fmtBytes(d.uploaded)} sent`;
   $("#d-open").disabled = d.status !== "completed";
+  $("#d-url-btn").classList.toggle("hidden", torrent);
   $("#d-url-btn").disabled = isActive(d) || d.status === "completed";
 
   const total = d.totalSize || 0;
-  $("#d-conns").textContent = isActive(d)
-    ? `${d.connections} connections · ${d.segments.length} segments`
-    : `${d.segments.length} segments`;
+  $("#d-map-title").textContent = torrent ? "Files" : "File map";
+  const n = d.segments.length;
+  $("#d-conns").textContent = torrent
+    ? `${n} file${n === 1 ? "" : "s"}${isActive(d) ? ` · ${d.connections} peers` : ""}`
+    : isActive(d) ? `${d.connections} connections · ${n} segments` : `${n} segments`;
   $("#d-progress").textContent = total ? `${fmtBytes(d.downloaded)} · ${percent(d).toFixed(1)}%` : fmtBytes(d.downloaded);
   $("#d-total").textContent = total ? fmtBytes(total) : "";
 
@@ -231,7 +263,7 @@ function renderDetails() {
     map.innerHTML = segs.map((s) => {
       const left = (s.start / total) * 100;
       const width = ((s.end - s.start) / total) * 100;
-      return `<div class="seg" style="left:${left}%;width:${width}%"><div class="fill"></div><div class="head"></div></div>`;
+      return `<div class="seg" style="left:${left}%;width:${width}%"${s.name ? ` title="${esc(s.name)}"` : ""}><div class="fill"></div><div class="head"></div></div>`;
     }).join("");
   }
   [...map.children].forEach((el, i) => {
@@ -279,7 +311,7 @@ const actions = {
   resume: (d) => guard(api.start(d.id)),
   stop: (d) => guard(api.stop(d.id)),
   restart: (d) => guard(api.restart(d.id)),
-  copy: async (d) => { await navigator.clipboard.writeText(d.url); toast("Address copied"); },
+  copy: async (d) => { await navigator.clipboard.writeText(d.url); toast(isTorrent(d) ? "Magnet link copied" : "Address copied"); },
   address: (d) => openUrlDialog(d),
   delete: (d) => openDelete(d),
 };
@@ -313,9 +345,9 @@ $("#rows").addEventListener("contextmenu", (e) => {
     folder: true,
     resume: canResume(d),
     stop: canStop(d),
-    restart: !isActive(d),
+    restart: !isActive(d) && !isTorrent(d),
     copy: true,
-    address: !isActive(d) && d.status !== "completed",
+    address: !isActive(d) && d.status !== "completed" && !isTorrent(d),
     delete: true,
   };
   ctx.querySelectorAll("button").forEach((b) => (b.disabled = !enable[b.dataset.act]));
@@ -383,7 +415,7 @@ async function openAdd({ url = "", headers = null, fileName = null, fromBrowser 
   if (!url) {
     try {
       const clip = (await navigator.clipboard.readText()).trim();
-      if (/^https?:\/\/\S+$/i.test(clip)) $("#add-urls").value = clip;
+      if (/^https?:\/\/\S+$/i.test(clip) || /^magnet:\?\S+$/i.test(clip)) $("#add-urls").value = clip;
     } catch { /* clipboard not available */ }
   }
   if (!dlgAdd.open) dlgAdd.showModal();
@@ -409,6 +441,15 @@ async function checkLink() {
     addError(urls.length ? "Checking works on one address at a time. Several addresses are added directly" : "Paste an address first");
     return null;
   }
+  if (isTorrentSource(urls[0])) {
+    const dn = urls[0].startsWith("magnet:") ? new URLSearchParams(urls[0].split("?")[1] || "").get("dn") : null;
+    probed = { torrent: true };
+    $("#add-info").classList.remove("hidden");
+    $("#add-info").classList.add("torrent");
+    $("#add-meta").textContent = `Torrent${dn ? ` · ${dn}` : ""} · saved in the Torrents folder · the file list comes from other peers`;
+    return probed;
+  }
+  $("#add-info").classList.remove("torrent");
   $("#add-check").disabled = true;
   $("#add-check").textContent = "Checking";
   try {
@@ -430,6 +471,45 @@ async function checkLink() {
 }
 $("#add-check").onclick = checkLink;
 
+// .torrent files: from the button in Add download, or dropped on the window
+async function addTorrentFiles(files) {
+  let added = 0;
+  for (const f of files) {
+    try {
+      const buf = new Uint8Array(await f.arrayBuffer());
+      state.selected = await api.addTorrentFile(Array.from(buf), true);
+      added++;
+    } catch (e) { toast(`${f.name}: ${e}`); }
+  }
+  if (added) { toast(`${added} torrent${added === 1 ? "" : "s"} added`); await refresh(); }
+  return added;
+}
+$("#add-torrent-file").onclick = () => $("#add-file").click();
+$("#add-file").onchange = async (e) => {
+  const files = [...e.target.files];
+  e.target.value = "";
+  if (files.length && (await addTorrentFiles(files))) dlgAdd.close();
+};
+async function addTorrentPaths(paths) {
+  let added = 0;
+  for (const p of paths) {
+    try { state.selected = await api.addTorrent(p, true); added++; } catch (e) { toast(String(e)); }
+  }
+  if (added) { toast(`${added} torrent${added === 1 ? "" : "s"} added`); await refresh(); }
+}
+const dropHint = document.createElement("div");
+dropHint.className = "drop-hint hidden";
+dropHint.textContent = "Drop .torrent files to add them";
+document.body.append(dropHint);
+const torrentPaths = (e) => (e.payload?.paths || []).filter((p) => /\.torrent$/i.test(p));
+listen("tauri://drag-enter", (e) => dropHint.classList.toggle("hidden", torrentPaths(e).length === 0));
+listen("tauri://drag-leave", () => dropHint.classList.add("hidden"));
+listen("tauri://drag-drop", (e) => {
+  dropHint.classList.add("hidden");
+  const paths = torrentPaths(e);
+  if (paths.length) addTorrentPaths(paths);
+});
+
 async function submitAdd(start) {
   const urls = urlsFromBox();
   if (!urls.length) return addError("Paste an address first");
@@ -437,11 +517,15 @@ async function submitAdd(start) {
   addError("");
   const failures = [];
   try {
-    if (urls.length === 1 && probed) {
+    if (urls.length === 1 && probed && !probed.torrent) {
       const d = await api.add(urls[0], $("#add-name").value, $("#add-dir").value, start, addHeaders);
       state.selected = d.id;
     } else {
       for (const u of urls) {
+        if (isTorrentSource(u)) {
+          try { state.selected = await api.addTorrent(u, start); } catch (e) { failures.push({ u, e }); }
+          continue;
+        }
         try {
           const d = await api.add(u, null, null, start, addHeaders);
           state.selected = d.id;
@@ -494,8 +578,10 @@ $("#url-ok").onclick = async () => {
 // ---------- delete ----------
 const dlgDel = $("#dlg-delete");
 let delTarget = null;
+let delTorrentPartial = false;
 function openDelete(d) {
   delTarget = d.id;
+  delTorrentPartial = isTorrent(d) && d.status !== "completed" && !isPending(d);
   $("#del-text").textContent = d.status === "completed"
     ? `Remove "${d.fileName}" from the list?`
     : `Remove "${d.fileName}" from the list? The partly downloaded data is deleted too`;
@@ -506,7 +592,7 @@ function openDelete(d) {
 $("#del-cancel").onclick = () => dlgDel.close();
 $("#del-ok").onclick = async () => {
   dlgDel.close();
-  await guard(api.remove(delTarget, $("#del-file").checked));
+  await guard(api.remove(delTarget, $("#del-file").checked || delTorrentPartial));
   if (state.selected === delTarget) state.selected = null;
   await refresh();
 };
@@ -563,9 +649,20 @@ $("#btn-settings").onclick = async () => {
   $("#s-confirm").checked = s.confirmBrowserDownloads;
   $("#s-autostart").checked = s.startWithWindows;
   $("#s-clip").checked = s.monitorClipboard;
+  $("#s-seed").checked = s.seedTorrents;
+  $("#s-tdir").textContent = s.categorize ? `${s.downloadDir}\\Torrents` : s.downloadDir;
   $("#s-error").classList.add("hidden");
+  showSection(openSection);
+  openSection = "general";
   dlgSet.showModal();
 };
+let openSection = "general";
+function showSection(name) {
+  $$("#set-nav a").forEach((a) => a.classList.toggle("active", a.dataset.sec === name));
+  $$(".set-sec").forEach((sec) => sec.classList.toggle("hidden", sec.dataset.sec !== name));
+  if (name === "extension") Ext.show();
+}
+$$("#set-nav a").forEach((a) => (a.onclick = () => showSection(a.dataset.sec)));
 $("#s-cancel").onclick = () => dlgSet.close();
 $("#s-quit").onclick = () => api.quit();
 $("#s-save").onclick = async () => {
@@ -582,6 +679,7 @@ $("#s-save").onclick = async () => {
       confirmBrowserDownloads: $("#s-confirm").checked,
       startWithWindows: $("#s-autostart").checked,
       monitorClipboard: $("#s-clip").checked,
+      seedTorrents: $("#s-seed").checked,
     });
     dlgSet.close();
     toast("Settings saved");
@@ -604,17 +702,25 @@ document.addEventListener("keydown", (e) => {
 document.addEventListener("paste", (e) => {
   if (document.querySelector("dialog[open]")) return;
   const text = e.clipboardData?.getData("text")?.trim();
-  if (text && /^https?:\/\//i.test(text)) openAdd({ url: text });
+  if (text && (/^https?:\/\//i.test(text) || /^magnet:\?/i.test(text))) openAdd({ url: text });
 });
 
 // ---------- data ----------
 async function refresh() {
-  state.items = await api.list();
+  [state.http, state.torrents] = await Promise.all([api.list(), api.listTorrents()]);
+  mergeItems();
   Flow.sample(state.items);
   render();
 }
 listen("downloads:update", (e) => {
-  state.items = e.payload;
+  state.http = e.payload;
+  mergeItems();
+  Flow.sample(state.items);
+  render();
+});
+listen("torrents:update", (e) => {
+  state.torrents = e.payload;
+  mergeItems();
   Flow.sample(state.items);
   render();
 });
@@ -656,6 +762,8 @@ Flow.attach($("#flow-canvas"));
 })();
 listen("external:add", (e) => {
   const d = e.payload;
+  // A .torrent file opened with the app: nothing to ask, add it.
+  if (isTorrentPath(d.url)) { addTorrentPaths([d.url]); return; }
   const headers = [];
   if (d.cookies) headers.push(["Cookie", d.cookies]);
   if (d.referrer) headers.push(["Referer", d.referrer]);
@@ -665,7 +773,13 @@ listen("external:add", (e) => {
 (async () => {
   state.settings = await guard(api.getSettings());
   renderScheduleBadge();
-  refresh();
+  await refresh();
+  // magnet links / .torrent files the app was launched with
+  const sources = (await guard(api.startupSources())) || [];
+  const paths = sources.filter(isTorrentPath);
+  if (paths.length) addTorrentPaths(paths);
+  const links = sources.filter((s) => !isTorrentPath(s));
+  if (links.length) openAdd({ url: links.join("\n") });
 })();
 
 // ---------- window controls (custom title bar) ----------
@@ -793,4 +907,187 @@ setInterval(() => checkForUpdates({ quiet: true }), 6 * 3600 * 1000);
       body.classList.remove("entering");
     }, 1000);
   }, 1250);
+})();
+
+// ---------- settings → browser extension: status and step-by-step tour ----------
+const Ext = (() => {
+  let info = null;
+  let step = 0;
+  const BROWSER = { chrome: "Chrome", edge: "Edge", brave: "Brave" };
+  const PAGE = { chrome: "chrome://extensions", edge: "edge://extensions", brave: "brave://extensions" };
+
+  // Small drawn mock-ups of each screen (no image files).
+  const bar = (addr, hl = false) =>
+    `<div class="mock-bar"><i></i><i></i><i></i><span class="mock-addr${hl ? " hl" : ""}">${addr}</span></div>`;
+  const cursor = (x, y) => `<span class="mock-cursor" style="left:${x};top:${y}"></span>`;
+  const mark = `<span class="mock-ico">${icon("mark")}</span>`;
+  const extHeader = (devOn, devHl) => `
+    <div class="mock-row"><span class="mock-title">Extensions</span><span class="grow"></span>
+      <span class="mock-muted">Developer mode</span><span class="mock-toggle${devOn ? " on" : ""}${devHl ? " hl" : ""}"></span></div>`;
+
+  const SHOTS = [
+    // 1. the folder the files are saved to
+    () => `<div class="mock">${bar("This PC › Documents")}
+      <div class="mock-body">
+        <div class="mock-file"><span class="fi"></span>Downloads</div>
+        <div class="mock-file sel hl"><span class="fi"></span>DownLite Extension</div>
+        <div class="mock-file"><span class="fi"></span>Projects</div>
+        <div class="mock-row mock-muted" style="margin-top:auto">manifest.json · background.js · popup.html · icons</div>
+      </div></div>`,
+    // 2. the extensions page
+    () => `<div class="mock">${bar("chrome://extensions", true)}
+      <div class="mock-body">${extHeader(false, false)}
+        <div class="mock-card"><div class="mock-line" style="width:60%"></div><div class="mock-line" style="width:85%"></div></div>
+        <div class="mock-card"><div class="mock-line" style="width:45%"></div><div class="mock-line" style="width:70%"></div></div>
+        ${cursor("46%", "14px")}
+      </div></div>`,
+    // 3. developer mode on
+    () => `<div class="mock">${bar("chrome://extensions")}
+      <div class="mock-body">${extHeader(true, true)}
+        <div class="mock-card"><div class="mock-line" style="width:60%"></div><div class="mock-line" style="width:85%"></div></div>
+        ${cursor("90%", "30px")}
+      </div></div>`,
+    // 4. load unpacked + folder picker
+    () => `<div class="mock">${bar("chrome://extensions")}
+      <div class="mock-body">${extHeader(true, false)}
+        <div class="mock-row"><span class="mock-pill hl">Load unpacked</span><span class="mock-pill">Pack extension</span><span class="mock-pill">Update</span></div>
+        <div class="mock-card" style="position:absolute;left:28%;right:6%;top:82px">
+          <span class="mock-muted">Select the extension directory</span>
+          <div class="mock-file sel"><span class="fi"></span>DownLite Extension</div>
+          <div class="mock-row"><span class="grow"></span><span class="mock-btn">Select Folder</span></div>
+        </div>
+        ${cursor("20%", "62px")}
+      </div></div>`,
+    // 5. installed, popup says connected
+    () => `<div class="mock">${bar("chrome://extensions")}
+      <div class="mock-body">${extHeader(true, false)}
+        <div class="mock-card hl"><div class="mock-row">${mark}<strong>DownLite Integration</strong>
+          <span class="mock-muted">${esc(info?.bundledVersion || "")}</span><span class="grow"></span><span class="mock-toggle on"></span></div>
+          <span class="mock-muted">Send browser downloads to the DownLite download manager.</span></div>
+        <div class="mock-popup"><div class="mock-row">${mark}<strong>DownLite</strong></div>
+          <span class="ok">● Connected to DownLite</span><div class="mock-line" style="width:80%"></div></div>
+      </div></div>`,
+  ];
+
+  function browsersButtons() {
+    const list = info?.browsers?.length ? info.browsers : [];
+    const btns = list.map((b) => `<button type="button" class="btn" data-open="${b}">Open in ${BROWSER[b]}</button>`).join("");
+    const first = list[0] || "chrome";
+    return `${btns}<button type="button" class="btn ghost" data-copy="${PAGE[first]}">${icon("copy")}Copy ${PAGE[first]}</button>`;
+  }
+
+  const STEPS = [
+    {
+      title: "Save the extension files",
+      body: "The extension comes with DownLite. Save it to a folder on this PC. The browser loads it from there, so leave the folder where it is.",
+      actions: () => `<button type="button" class="btn primary" data-act="save">${icon("download")}${info?.saved ? "Save again" : "Save extension files"}</button>
+        ${info?.saved ? `<button type="button" class="btn ghost" data-act="folder">${icon("folder")}Show folder</button><span class="path mono">${esc(info.folder)}</span>` : ""}`,
+    },
+    {
+      title: "Open the extensions page",
+      body: "Open the extensions page of Chrome, Edge or Brave. The buttons open it for you. You can also type the address in the browser yourself.",
+      actions: browsersButtons,
+    },
+    {
+      title: "Turn on Developer mode",
+      body: "Switch on Developer mode. In Chrome and Brave it is in the top right corner. In Edge it is in the menu on the left.",
+      actions: () => "",
+    },
+    {
+      title: "Load unpacked, pick the folder",
+      body: "Click Load unpacked, open the DownLite Extension folder and click Select Folder. Tip: paste the path below into the picker's address bar.",
+      actions: () => `<button type="button" class="btn" data-copy-path="1">${icon("copy")}Copy folder path</button><span class="path mono">${esc(info?.folder || "")}</span>`,
+    },
+    {
+      title: "Pin it and check",
+      body: "Click the puzzle piece next to the address bar and pin DownLite. Its popup should say Connected to DownLite. Downloads you start in the browser now come here.",
+      actions: () => `<button type="button" class="btn" data-act="check">${icon("restart")}Check connection</button>`,
+    },
+  ];
+
+  function renderStatus() {
+    const box = $("#ext-status");
+    box.classList.remove("on", "old");
+    const seen = info?.lastSeen ? Math.max(0, Date.now() - info.lastSeen) : null;
+    const outdated = info?.saved && info.savedVersion !== info.bundledVersion;
+    if (seen != null) {
+      box.classList.add("on");
+      const mins = Math.round(seen / 60000);
+      $("#ext-state").textContent = "Connected";
+      $("#ext-sub").textContent = mins < 1 ? "The extension talked to DownLite just now" : `Last heard from ${fmtTime(Math.round(seen / 1000))} ago`;
+    } else if (outdated) {
+      box.classList.add("old");
+      $("#ext-state").textContent = `Version ${info.bundledVersion} is ready`;
+      $("#ext-sub").textContent = `The saved files are ${info.savedVersion}. Save them again (step 1), then click the reload arrow on the extension in the browser.`;
+    } else if (info?.saved) {
+      box.classList.add("old");
+      $("#ext-state").textContent = "Files saved, not connected yet";
+      $("#ext-sub").textContent = "Finish the steps below. If it is installed already, open its popup once and it shows up here.";
+    } else {
+      $("#ext-state").textContent = "Not installed";
+      $("#ext-sub").textContent = "Add it once to Chrome, Edge or Brave, and downloads started in the browser come here.";
+    }
+  }
+
+  function renderStep() {
+    const s = STEPS[step];
+    $("#tour-dots").innerHTML = STEPS.map((x, i) =>
+      `<li class="${i < step ? "done" : i === step ? "cur" : ""}" data-step="${i}" title="${esc(x.title)}"></li>`).join("");
+    $("#tour-shot").innerHTML = SHOTS[step]();
+    $("#tour-n").textContent = `Step ${step + 1} of ${STEPS.length}`;
+    $("#tour-title").textContent = s.title;
+    $("#tour-body").textContent = s.body;
+    $("#tour-actions").innerHTML = s.actions();
+    $("#tour-prev").disabled = step === 0;
+    $("#tour-next").textContent = step === STEPS.length - 1 ? "Done" : "Next";
+  }
+
+  async function load() {
+    info = await guard(api.extInfo());
+    renderStatus();
+    renderStep();
+  }
+
+  async function show() {
+    step = 0;
+    await load();
+    // already set up: jump to the last step instead of the first
+    if (info?.lastSeen) { step = STEPS.length - 1; renderStep(); }
+  }
+
+  $("#tour-prev").onclick = () => { if (step > 0) { step--; renderStep(); } };
+  $("#tour-next").onclick = () => {
+    if (step < STEPS.length - 1) { step++; renderStep(); } else showSection("general");
+  };
+  $("#tour-dots").addEventListener("click", (e) => {
+    const li = e.target.closest("li");
+    if (li) { step = Number(li.dataset.step); renderStep(); }
+  });
+  $("#tour-actions").addEventListener("click", async (e) => {
+    const b = e.target.closest("button");
+    if (!b) return;
+    if (b.dataset.act === "save") {
+      const dir = await guard(api.extSave());
+      if (dir) {
+        toast(`Extension saved to ${dir}`);
+        await guard(api.extOpenFolder());
+        await load();
+      }
+    } else if (b.dataset.act === "folder") {
+      guard(api.extOpenFolder());
+    } else if (b.dataset.act === "check") {
+      await load();
+      toast(info?.lastSeen ? "The extension is connected" : "Not connected yet. Open the extension's popup in the browser, then check again");
+    } else if (b.dataset.open) {
+      guard(api.openBrowserExt(b.dataset.open));
+    } else if (b.dataset.copy) {
+      await navigator.clipboard.writeText(b.dataset.copy);
+      toast(`${b.dataset.copy} copied, paste it in the address bar`);
+    } else if (b.dataset.copyPath) {
+      await navigator.clipboard.writeText(info?.folder || "");
+      toast("Folder path copied");
+    }
+  });
+
+  return { show };
 })();

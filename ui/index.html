@@ -50,6 +50,9 @@
       <symbol id="i-arrow-line" viewBox="0 0 24 24"><path d="M12 17V3"/><path d="m6 11 6 6 6-6"/><path d="M19 21H5"/></symbol>
       <symbol id="i-partial" viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-6.22-8.56"/></symbol>
       <symbol id="i-done" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="m9 12 2 2 4-4"/></symbol>
+      <symbol id="i-magnet" viewBox="0 0 24 24"><path d="m6 15-4-4 6.75-6.77a7.79 7.79 0 0 1 11 11L13 22l-4-4 6.39-6.36a2.14 2.14 0 0 0-3-3L6 15"/><path d="m5 8 4 4"/><path d="m12 15 4 4"/></symbol>
+      <symbol id="i-puzzle" viewBox="0 0 24 24"><path d="M15.39 4.39a1 1 0 0 0 1.68-.47 2.5 2.5 0 1 1 3.01 3.01 1 1 0 0 0-.47 1.68l1.68 1.68a2.41 2.41 0 0 1 0 3.42l-1.61 1.61a.98.98 0 0 1-1.31-.08 2.5 2.5 0 1 0-3.62 3.62.98.98 0 0 1 .08 1.31l-1.61 1.61a2.41 2.41 0 0 1-3.42 0l-1.58-1.58a1 1 0 0 0-1.68.47 2.5 2.5 0 1 1-3.01-3.01 1 1 0 0 0 .47-1.68l-1.68-1.68a2.41 2.41 0 0 1 0-3.42L4.4 8.72a.98.98 0 0 1 1.31.08 2.5 2.5 0 1 0 3.62-3.62.98.98 0 0 1-.08-1.31l1.61-1.61a2.41 2.41 0 0 1 3.42 0z"/></symbol>
+      <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4M12 8h.01"/></symbol>
       <symbol id="i-download" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m7 10 5 5 5-5"/><path d="M12 15V3"/></symbol>
     </defs>
   </svg>
@@ -97,6 +100,7 @@
       <a data-filter="cat:Programs"><svg class="i"><use href="#i-app"/></svg><span>Programs</span><span class="count"></span></a>
       <a data-filter="cat:Video"><svg class="i"><use href="#i-film"/></svg><span>Video</span><span class="count"></span></a>
       <a data-filter="cat:General"><svg class="i"><use href="#i-file"/></svg><span>General</span><span class="count"></span></a>
+      <a data-filter="cat:Torrents"><svg class="i"><use href="#i-magnet"/></svg><span>Torrents</span><span class="count"></span></a>
       <div class="group-title">Status</div>
       <a data-filter="active"><svg class="i"><use href="#i-arrow-line"/></svg><span>Downloading</span><span class="count"></span></a>
       <a data-filter="unfinished"><svg class="i"><use href="#i-partial"/></svg><span>Unfinished</span><span class="count"></span></a>
@@ -124,7 +128,7 @@
       <div id="empty" class="empty">
         <svg class="i big"><use href="#i-download"/></svg>
         <p class="empty-title" id="empty-title">No downloads yet</p>
-        <p class="muted">Paste a link anywhere in this window, or send one from the browser extension</p>
+        <p class="muted">Paste a link or magnet link anywhere in this window, drop a .torrent file here, or send one from the browser extension</p>
         <button class="btn primary" id="btn-add-empty"><svg class="i"><use href="#i-plus"/></svg>Add download</button>
       </div>
     </section>
@@ -144,9 +148,10 @@
     </div>
     <div class="details-body">
       <dl class="facts">
-        <dt>Address</dt><dd id="d-url" class="mono ellipsis"></dd>
+        <dt id="d-url-label">Address</dt><dd id="d-url" class="mono ellipsis"></dd>
         <dt>Saved to</dt><dd id="d-path" class="mono ellipsis"></dd>
-        <dt>Resume</dt><dd id="d-resume"></dd>
+        <dt id="d-resume-label">Resume</dt><dd id="d-resume"></dd>
+        <dt class="t-only">Upload</dt><dd id="d-upload" class="t-only"></dd>
       </dl>
       <div class="side">
       <div class="flow">
@@ -158,7 +163,7 @@
       </div>
       <div class="filemap">
         <div class="filemap-head">
-          <span>File map</span>
+          <span id="d-map-title">File map</span>
           <span id="d-conns" class="mono muted"></span>
         </div>
         <div class="map" id="d-segbar" title="Where each connection writes in the file"></div>
@@ -187,9 +192,10 @@
   <dialog id="dlg-add">
     <form method="dialog">
       <h2 id="add-title">Add download</h2>
-      <label>Addresses, one per line
+      <label>Addresses or magnet links, one per line
         <textarea id="add-urls" rows="3" spellcheck="false" placeholder="https://example.com/file.zip"></textarea>
       </label>
+      <input type="file" id="add-file" accept=".torrent" multiple hidden />
       <div id="add-info" class="info hidden">
         <label>File name <input id="add-name" type="text" spellcheck="false" /></label>
         <label>Save to <input id="add-dir" type="text" spellcheck="false" /></label>
@@ -198,6 +204,7 @@
       <div id="add-error" class="error hidden"></div>
       <div class="actions">
         <button type="button" id="add-check" class="btn ghost">Check address</button>
+        <button type="button" id="add-torrent-file" class="btn ghost" title="Add a .torrent file from your computer"><svg class="i"><use href="#i-magnet"/></svg>Torrent file</button>
         <span class="grow"></span>
         <button type="button" id="add-cancel" class="btn">Cancel</button>
         <button type="button" id="add-later" class="btn">Download later</button>
@@ -289,43 +296,103 @@
     </form>
   </dialog>
 
-  <!-- Settings -->
-  <dialog id="dlg-settings">
+  <!-- Settings: sections on the left, one panel at a time -->
+  <dialog id="dlg-settings" class="settings">
     <form method="dialog">
-      <h2>Settings</h2>
-      <label>Download folder <input id="s-dir" type="text" spellcheck="false" /></label>
-      <label class="check"><input type="checkbox" id="s-cat" /> Sort files into category folders</label>
-      <div class="row">
-        <label>Connections per download <input id="s-conns" type="number" min="1" max="32" /></label>
-        <label>Downloads at once <input id="s-active" type="number" min="1" max="20" /></label>
-        <label>Speed limit, KB/s <input id="s-limit" type="number" min="0" placeholder="0 = none" /></label>
-      </div>
-      <label class="check"><input type="checkbox" id="s-autostart" /> Start with Windows, in the tray</label>
-      <label class="check"><input type="checkbox" id="s-tray" /> Keep running in the tray when the window is closed</label>
-      <label class="check"><input type="checkbox" id="s-clip" /> Offer to download file addresses I copy</label>
-      <label class="check"><input type="checkbox" id="s-notify" /> Notify when a download finishes or fails</label>
-      <label class="check"><input type="checkbox" id="s-confirm" /> Ask before starting downloads sent by the browser</label>
-      <details class="ext-help">
-        <summary>Browser extension for Chrome, Edge and Brave</summary>
-        <ol>
-          <li>Open <span class="mono">chrome://extensions</span> or <span class="mono">edge://extensions</span></li>
-          <li>Turn on Developer mode</li>
-          <li>Click Load unpacked and choose the <span class="mono">extension</span> folder of this project</li>
-        </ol>
-        <p class="muted">Downloads started in the browser then come here. When DownLite is closed, the browser downloads them itself.</p>
-      </details>
-      <div class="version-row">
-        <span>DownLite <span class="mono" id="s-version"></span></span>
-        <span class="muted" id="s-update-state"></span>
-        <span class="grow"></span>
-        <button type="button" id="s-check" class="btn">Check for updates</button>
-      </div>
-      <div id="s-error" class="error hidden"></div>
-      <div class="actions">
-        <button type="button" id="s-quit" class="btn ghost" title="Close DownLite completely">Exit DownLite</button>
-        <span class="grow"></span>
-        <button type="button" id="s-cancel" class="btn">Cancel</button>
-        <button type="button" id="s-save" class="btn primary">Save</button>
+      <nav class="set-nav" id="set-nav">
+        <h2>Settings</h2>
+        <a data-sec="general" class="active"><svg class="i"><use href="#i-sliders"/></svg>General</a>
+        <a data-sec="downloads"><svg class="i"><use href="#i-download"/></svg>Downloads</a>
+        <a data-sec="torrents"><svg class="i"><use href="#i-magnet"/></svg>Torrents</a>
+        <a data-sec="extension"><svg class="i"><use href="#i-puzzle"/></svg>Browser extension</a>
+        <a data-sec="about"><svg class="i"><use href="#i-info"/></svg>About</a>
+      </nav>
+      <div class="set-body">
+        <section class="set-sec" data-sec="general">
+          <h3>General</h3>
+          <label class="check"><input type="checkbox" id="s-autostart" /> Start with Windows, in the tray</label>
+          <label class="check"><input type="checkbox" id="s-tray" /> Keep running in the tray when the window is closed</label>
+          <label class="check"><input type="checkbox" id="s-clip" /> Offer to download file addresses and magnet links I copy</label>
+          <label class="check"><input type="checkbox" id="s-notify" /> Notify when a download finishes or fails</label>
+        </section>
+
+        <section class="set-sec hidden" data-sec="downloads">
+          <h3>Downloads</h3>
+          <label>Download folder <input id="s-dir" type="text" spellcheck="false" /></label>
+          <label class="check"><input type="checkbox" id="s-cat" /> Sort files into category folders</label>
+          <div class="row">
+            <label>Connections per download <input id="s-conns" type="number" min="1" max="32" /></label>
+            <label>Downloads at once <input id="s-active" type="number" min="1" max="20" /></label>
+            <label>Speed limit, KB/s <input id="s-limit" type="number" min="0" placeholder="0 = none" /></label>
+          </div>
+          <label class="check"><input type="checkbox" id="s-confirm" /> Ask before starting downloads sent by the browser</label>
+          <p class="muted small">The speed limit applies to torrents too.</p>
+        </section>
+
+        <section class="set-sec hidden" data-sec="torrents">
+          <h3>Torrents</h3>
+          <p class="muted">Paste a magnet link in Add download, drop a .torrent file on the window, or right-click a magnet link in the browser. Torrents are saved in <span class="mono" id="s-tdir"></span></p>
+          <label class="check"><input type="checkbox" id="s-seed" /> Keep sharing finished torrents with others (seeding)</label>
+          <p class="muted small">Off by default, so a finished torrent stops using your upload. Resume a finished torrent to share it anyway.</p>
+          <p class="muted small">The first torrent starts the torrent engine, and Windows may ask whether DownLite can use the network. Allow it on private networks so other people can connect to you, which makes torrents faster.</p>
+        </section>
+
+        <section class="set-sec hidden" data-sec="extension">
+          <h3>Browser extension</h3>
+          <div class="ext-status" id="ext-status">
+            <span class="dot"></span>
+            <div class="grow">
+              <strong id="ext-state">Not detected yet</strong>
+              <span class="muted small" id="ext-sub">Add it once to Chrome, Edge or Brave, and downloads started in the browser come here.</span>
+            </div>
+          </div>
+
+          <div class="tour" id="tour">
+            <ol class="tour-steps" id="tour-dots"></ol>
+            <div class="tour-stage">
+              <figure class="shot" id="tour-shot" aria-hidden="true"></figure>
+              <div class="tour-text">
+                <span class="tour-n mono" id="tour-n"></span>
+                <h4 id="tour-title"></h4>
+                <p id="tour-body"></p>
+                <div class="tour-actions" id="tour-actions"></div>
+              </div>
+            </div>
+            <div class="tour-nav">
+              <button type="button" class="btn ghost" id="tour-prev">Back</button>
+              <span class="grow"></span>
+              <button type="button" class="btn" id="tour-next">Next</button>
+            </div>
+          </div>
+        </section>
+
+        <section class="set-sec hidden" data-sec="about">
+          <h3>About</h3>
+          <div class="about">
+            <span class="brand-mark big"><svg class="i"><use href="#i-mark"/></svg></span>
+            <div>
+              <strong>DownLite <span class="mono" id="s-version"></span></strong>
+              <p class="muted small">Segmented downloads and torrents for Windows</p>
+            </div>
+          </div>
+          <div class="version-row">
+            <span class="muted" id="s-update-state">Updates are checked when the app starts and every six hours</span>
+            <span class="grow"></span>
+            <button type="button" id="s-check" class="btn">Check for updates</button>
+          </div>
+          <div class="version-row">
+            <span class="muted">Close the app completely, tray icon included</span>
+            <span class="grow"></span>
+            <button type="button" id="s-quit" class="btn">Exit DownLite</button>
+          </div>
+        </section>
+
+        <div id="s-error" class="error hidden"></div>
+        <div class="actions">
+          <span class="grow"></span>
+          <button type="button" id="s-cancel" class="btn">Cancel</button>
+          <button type="button" id="s-save" class="btn primary">Save</button>
+        </div>
       </div>
     </form>
   </dialog>

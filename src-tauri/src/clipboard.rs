@@ -54,10 +54,14 @@ pub fn start(app: AppHandle) {
     });
 }
 
-/// A single http(s) address whose path ends in a known file type.
+/// A single http(s) address whose path ends in a known file type, a link
+/// to a .torrent file, or a magnet link.
 fn download_link(text: &str) -> Option<String> {
     if text.len() > 4096 || text.chars().any(char::is_whitespace) {
         return None;
+    }
+    if text.starts_with("magnet:?xt=") || (text.starts_with("http") && crate::torrent::is_torrent_source(text)) {
+        return Some(text.to_string());
     }
     let url = reqwest::Url::parse(text).ok()?;
     if !matches!(url.scheme(), "http" | "https") {
@@ -94,5 +98,7 @@ mod tests {
         assert!(download_link("https://example.com/").is_none());
         assert!(download_link("see https://example.com/a.zip").is_none());
         assert!(download_link("ftp://example.com/a.zip").is_none());
+        assert!(download_link("magnet:?xt=urn:btih:abc&dn=x").is_some());
+        assert!(download_link("https://example.com/linux.torrent").is_some());
     }
 }

@@ -7,8 +7,14 @@ use tauri_plugin_opener::OpenerExt;
 
 use crate::engine::model::{DownloadView, ProbeInfo, Settings};
 use crate::engine::DownloadManager;
+use crate::torrent::{TorrentHub, TorrentView};
 
 type Mgr<'a> = State<'a, Arc<DownloadManager>>;
+type Hub<'a> = State<'a, Arc<TorrentHub>>;
+
+fn is_torrent(id: &str) -> bool {
+    id.starts_with("t:") || id.starts_with("tp:")
+}
 
 #[tauri::command]
 pub async fn probe_url(
@@ -39,38 +45,111 @@ pub fn list_downloads(mgr: Mgr<'_>) -> Vec<DownloadView> {
 }
 
 #[tauri::command]
-pub fn start_download(mgr: Mgr<'_>, id: String) -> Result<(), String> {
+pub async fn start_download(mgr: Mgr<'_>, hub: Hub<'_>, id: String) -> Result<(), String> {
+    if is_torrent(&id) {
+        return hub.start(&id).await;
+    }
     mgr.inner().start(&id)
 }
 
 #[tauri::command]
-pub fn pause_download(mgr: Mgr<'_>, id: String) -> Result<(), String> {
+pub async fn pause_download(mgr: Mgr<'_>, hub: Hub<'_>, id: String) -> Result<(), String> {
+    if is_torrent(&id) {
+        return hub.pause(&id).await;
+    }
     mgr.pause(&id)
 }
 
 #[tauri::command]
-pub fn start_all(mgr: Mgr<'_>) {
-    mgr.inner().start_all()
+pub async fn start_all(mgr: Mgr<'_>, hub: Hub<'_>) -> Result<(), String> {
+    mgr.inner().start_all();
+    hub.start_all().await;
+    Ok(())
 }
 
 #[tauri::command]
-pub fn pause_all(mgr: Mgr<'_>) {
-    mgr.pause_all()
+pub async fn pause_all(mgr: Mgr<'_>, hub: Hub<'_>) -> Result<(), String> {
+    mgr.pause_all();
+    hub.pause_all().await;
+    Ok(())
 }
 
 #[tauri::command]
-pub fn remove_download(mgr: Mgr<'_>, id: String, delete_file: Option<bool>) -> Result<(), String> {
+pub async fn remove_download(
+    mgr: Mgr<'_>,
+    hub: Hub<'_>,
+    id: String,
+    delete_file: Option<bool>,
+) -> Result<(), String> {
+    if is_torrent(&id) {
+        return hub.remove(&id, delete_file.unwrap_or(false)).await;
+    }
     mgr.inner().remove(&id, delete_file.unwrap_or(false))
 }
 
 #[tauri::command]
 pub fn restart_download(mgr: Mgr<'_>, id: String) -> Result<(), String> {
+    if is_torrent(&id) {
+        return Err("Torrents check their pieces and continue on their own".into());
+    }
     mgr.inner().restart(&id)
 }
 
 #[tauri::command]
-pub fn remove_completed(mgr: Mgr<'_>) -> usize {
-    mgr.remove_completed()
+pub async fn remove_completed(mgr: Mgr<'_>, hub: Hub<'_>) -> Result<usize, String> {
+    Ok(mgr.remove_completed() + hub.remove_completed().await)
+}
+
+// ---------- torrents ----------
+
+#[tauri::command]
+pub fn list_torrents(hub: Hub<'_>) -> Vec<TorrentView> {
+    hub.list()
+}
+
+/// Magnet link, http(s) address of a .torrent file, or a local .torrent path.
+#[tauri::command]
+pub async fn add_torrent(hub: Hub<'_>, source: String, start: Option<bool>) -> Result<String, String> {
+    hub.inner().add_source(source, start.unwrap_or(true)).await
+}
+
+/// A .torrent file picked or dropped in the window.
+#[tauri::command]
+pub async fn add_torrent_file(hub: Hub<'_>, bytes: Vec<u8>, start: Option<bool>) -> Result<String, String> {
+    hub.inner().add_bytes(bytes, start.unwrap_or(true)).await
+}
+
+#[tauri::command]
+pub fn startup_sources() -> Vec<String> {
+    crate::take_startup_sources()
+}
+
+// ---------- browser extension ----------
+
+#[tauri::command]
+pub fn extension_info(app: AppHandle) -> crate::extension::ExtensionInfo {
+    crate::extension::info(&app)
+}
+
+/// Write the extension files and show the folder.
+#[tauri::command]
+pub fn save_extension(app: AppHandle) -> Result<String, String> {
+    let dir = crate::extension::save(&app)?;
+    Ok(dir.to_string_lossy().to_string())
+}
+
+#[tauri::command]
+pub fn open_extension_folder(app: AppHandle) -> Result<(), String> {
+    let dir = crate::extension::folder(&app);
+    if !dir.exists() {
+        crate::extension::save(&app)?;
+    }
+    app.opener().open_path(dir.to_string_lossy(), None::<&str>).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn open_browser_extensions(browser: String) -> Result<(), String> {
+    crate::extension::open_browser(&browser)
 }
 
 #[tauri::command]
@@ -128,9 +207,13 @@ pub fn quit_app(app: AppHandle) {
     app.exit(0)
 }
 
+fn paths(mgr: &DownloadManager, hub: &TorrentHub, id: &str) -> Result<(std::path::PathBuf, std::path::PathBuf, bool), String> {
+    if is_torrent(id) { hub.paths(id) } else { mgr.paths(id) }
+}
+
 #[tauri::command]
-pub fn open_file(app: AppHandle, mgr: Mgr<'_>, id: String) -> Result<(), String> {
-    let (file, _, completed) = mgr.paths(&id)?;
+pub fn open_file(app: AppHandle, mgr: Mgr<'_>, hub: Hub<'_>, id: String) -> Result<(), String> {
+    let (file, _, completed) = paths(&mgr, &hub, &id)?;
     if !completed {
         return Err("The download is not finished yet".into());
     }
@@ -140,8 +223,8 @@ pub fn open_file(app: AppHandle, mgr: Mgr<'_>, id: String) -> Result<(), String>
 }
 
 #[tauri::command]
-pub fn open_folder(app: AppHandle, mgr: Mgr<'_>, id: String) -> Result<(), String> {
-    let (file, dir, completed) = mgr.paths(&id)?;
+pub fn open_folder(app: AppHandle, mgr: Mgr<'_>, hub: Hub<'_>, id: String) -> Result<(), String> {
+    let (file, dir, completed) = paths(&mgr, &hub, &id)?;
     if completed && file.exists() {
         app.opener().reveal_item_in_dir(file).map_err(|e| e.to_string())
     } else {
@@ -157,8 +240,9 @@ pub fn get_settings(mgr: Mgr<'_>) -> Settings {
 }
 
 #[tauri::command]
-pub fn update_settings(app: AppHandle, mgr: Mgr<'_>, settings: Settings) -> Result<Settings, String> {
+pub fn update_settings(app: AppHandle, mgr: Mgr<'_>, hub: Hub<'_>, settings: Settings) -> Result<Settings, String> {
     let saved = mgr.inner().update_settings(settings)?;
+    hub.set_speed_limit(saved.speed_limit_kbps);
     crate::sync_autostart(&app, saved.start_with_windows);
     Ok(saved)
 }
