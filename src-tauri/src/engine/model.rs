@@ -137,6 +137,10 @@ pub struct Settings {
     pub start_with_windows: bool,
     /// Keep sharing finished torrents with other people (seeding).
     pub seed_torrents: bool,
+    /// Torrent upload limit in KiB/s, 0 = unlimited.
+    pub upload_limit_kbps: u64,
+    /// Stop sharing a finished torrent once it has sent this many times its size, 0 = never.
+    pub seed_ratio: f64,
     /// Open magnet links and .torrent files with DownLite.
     pub handle_magnets: bool,
     pub schedule: Schedule,
@@ -183,6 +187,8 @@ impl Default for Settings {
             monitor_clipboard: true,
             start_with_windows: false,
             seed_torrents: false,
+            upload_limit_kbps: 0,
+            seed_ratio: 0.0,
             handle_magnets: true,
             schedule: Schedule::default(),
         }

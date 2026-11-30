@@ -34,11 +34,15 @@ const api = {
   openBrowserExt: (browser) => invoke("open_browser_extensions", { browser }),
   torrentPeers: (id) => invoke("torrent_peers", { id }),
   refreshPeers: (id) => invoke("refresh_torrent_peers", { id }),
+  torrentFiles: (id) => invoke("torrent_files", { id }),
+  setTorrentFiles: (id, files, start) => invoke("set_torrent_files", { id, files, start }),
+  playTorrentFile: (id, file) => invoke("play_torrent_file", { id, file }),
   magnetStatus: () => invoke("magnet_handler_status"),
   openDefaultApps: () => invoke("open_default_apps"),
 };
-// Events: "downloads:update" and "torrents:update" (full lists) and
-// "external:add" (from the browser, the clipboard or a second launch).
+// Events: "downloads:update" and "torrents:update" (full lists),
+// "external:add" (from the browser, the clipboard or a second launch) and
+// "torrent:choose" (a torrent with several files was added: pick the files).
 
 const $ = (s) => document.querySelector(s);
 const $$ = (s) => [...document.querySelectorAll(s)];
@@ -169,7 +173,7 @@ function statusParts(d) {
       return { dot: false, text: "Connecting", pct: "", bar: true };
     case "seeding": return { dot: true, text: "Seeding", pct: "", bar: false };
     case "queued": return { dot: false, text: "Queued", pct: d.downloaded ? pct : "", bar: true };
-    case "paused": return { dot: false, text: "Stopped", pct: d.totalSize ? pct : "", bar: true };
+    case "paused": return { dot: false, text: isPending(d) ? "Choose files" : "Stopped", pct: d.totalSize ? pct : "", bar: true };
     case "completed": return { dot: true, text: "Complete", pct: "", bar: false };
     case "error": return { dot: true, text: "Failed", pct: "", bar: false };
     default: return { dot: false, text: d.status, pct: "", bar: false };
@@ -355,9 +359,17 @@ function renderDetails() {
     : d.resumable ? "Supported" : "Not supported, one connection, restarts from zero");
   if (torrent) {
     setText($("#d-speeds"), `↓ ${fmtBytes(d.speed)}/s   ↑ ${fmtBytes(d.uploadSpeed)}/s`);
-    setText($("#d-upload"), `${fmtBytes(d.uploaded)} uploaded`);
+    setText($("#d-upload"), d.uploaded && d.totalSize
+      ? `${fmtBytes(d.uploaded)} sent · ratio ${(d.uploaded / d.totalSize).toFixed(2)}`
+      : `${fmtBytes(d.uploaded)} sent`);
   }
   $("#d-peers").classList.toggle("hidden", !torrent || isPending(d));
+  const ready = torrent && !isPending(d);
+  $("#d-files").classList.toggle("hidden", !ready || !(d.filesTotal > 1));
+  const playBtn = $("#d-play");
+  playBtn.classList.toggle("hidden", !ready || d.playFile == null);
+  playBtn.disabled = playing.has(d.id);
+  setText(playBtn.querySelector("span"), playing.has(d.id) ? "Preparing" : "Play");
   const seedBtn = $("#d-seed");
   const canSeed = torrent && d.status === "completed";
   seedBtn.classList.toggle("hidden", !canSeed);
@@ -376,8 +388,9 @@ function renderDetails() {
   const total = d.totalSize || 0;
   setText($("#d-map-title"), torrent ? "Files" : "File map");
   const n = d.segments.length;
+  const some = torrent && d.filesTotal > n ? `${n} of ${d.filesTotal} files` : `${n} file${n === 1 ? "" : "s"}`;
   setText($("#d-conns"), torrent
-    ? `${n} file${n === 1 ? "" : "s"}${isActive(d) ? ` · ${d.connections} peers` : ""}`
+    ? `${some}${isActive(d) ? ` · ${d.connections} peers` : ""}`
     : isActive(d) ? `${d.connections} connections · ${n} segments` : `${n} segments`);
   setText($("#d-progress"), total ? `${fmtBytes(d.downloaded)} · ${percent(d).toFixed(1)}%` : fmtBytes(d.downloaded));
   setText($("#d-total"), total ? fmtBytes(total) : "");
@@ -587,6 +600,161 @@ const Peers = (() => {
   };
   return self;
 })();
+
+// ---------- torrent files: pick what to download, play a media file ----------
+// librqbit can skip files but has no per-file priority, so a file is either
+// downloaded or not. Play is the one way to rush a file: it reads the file in
+// order and the engine fetches the pieces around the read position first.
+const playing = new Set(); // torrent ids with a Play in progress
+async function playFile(d, file) {
+  if (playing.has(d.id)) return false;
+  playing.add(d.id);
+  render();
+  try {
+    await api.playTorrentFile(d.id, file);
+    toast("Opening your player. It plays while the file downloads");
+    return true;
+  } catch (e) {
+    toast(String(e));
+    return false;
+  } finally {
+    playing.delete(d.id);
+    render();
+  }
+}
+$("#d-play").onclick = () => { const d = selectedItem(); if (d && d.playFile != null) playFile(d, d.playFile); };
+
+const Files = (() => {
+  const dlg = $("#dlg-files");
+  const list = $("#files-list");
+  const self = { id: null, mode: "manage", rows: [] };
+  const queue = [];
+  let timer = 0;
+  const checks = () => [...list.querySelectorAll("input[type=checkbox]")];
+  const pct = (r) => (r.size ? Math.min(100, Math.floor((r.downloaded / r.size) * 100)) : 100);
+
+  function rowHTML(r) {
+    const slash = r.name.lastIndexOf("/");
+    const dir = slash >= 0 ? r.name.slice(0, slash + 1) : "";
+    const base = r.name.slice(slash + 1);
+    const play = self.mode === "manage" && r.media
+      ? `<button type="button" class="btn ghost small-btn" data-play="${r.index}" title="Play while it downloads">${icon("play")}Play</button>`
+      : "";
+    return `<label class="frow" role="listitem" title="${esc(r.name)}">
+      <input type="checkbox" data-i="${r.index}" ${r.selected ? "checked" : ""} />
+      <span class="fname"><span class="fdir">${esc(dir)}</span>${esc(base)}</span>
+      <span class="mono muted fsize">${fmtBytes(r.size)}</span>
+      <span class="mono fpct" data-pct="${r.index}"></span>
+      <span class="fplay">${play}</span>
+    </label>`;
+  }
+  function patchProgress() {
+    for (const r of self.rows) {
+      const el = list.querySelector(`[data-pct="${r.index}"]`);
+      if (el) setText(el, self.mode === "manage" && r.selected && r.size ? (pct(r) >= 100 ? "Done" : `${pct(r)}%`) : "");
+    }
+  }
+  function summary() {
+    const on = checks();
+    let n = 0, bytes = 0;
+    for (const c of on) if (c.checked) { n++; bytes += self.rows.find((r) => r.index === Number(c.dataset.i))?.size ?? 0; }
+    setText($("#files-sum"), `${n} of ${on.length} selected · ${fmtBytes(bytes)}`);
+    const all = $("#files-all");
+    all.checked = n === on.length && n > 0;
+    all.indeterminate = n > 0 && n < on.length;
+    $("#files-ok").disabled = n === 0;
+  }
+  function paint() {
+    list.innerHTML = self.rows.map(rowHTML).join("");
+    patchProgress();
+    summary();
+  }
+  async function load(first) {
+    const rows = await api.torrentFiles(self.id);
+    if (first) { self.rows = rows; paint(); return; }
+    // while open, only progress moves; the ticks belong to the person
+    const sel = new Map(checks().map((c) => [Number(c.dataset.i), c.checked]));
+    self.rows = rows.map((r) => ({ ...r, selected: sel.has(r.index) ? sel.get(r.index) : r.selected }));
+    patchProgress();
+  }
+  async function open(id, mode) {
+    const d = state.items.find((x) => x.id === id);
+    self.id = id;
+    self.mode = mode;
+    $("#files-title").textContent = mode === "add" ? "Choose files to download" : "Files";
+    setText($("#files-sub"), mode === "add"
+      ? `${d?.fileName ?? "This torrent"} has several files. Nothing is created on disk until you press Download. Cancel leaves it in the list, press Resume there to choose again`
+      : "Files that are not ticked are skipped, and the totals and progress count only the ticked ones");
+    $("#files-ok").textContent = mode === "add" ? "Download selected" : "Save";
+    $("#files-error").classList.add("hidden");
+    list.innerHTML = "";
+    try { await load(true); } catch (e) { toast(String(e)); return next(); }
+    if (!dlg.open) dlg.showModal();
+    clearInterval(timer);
+    if (mode === "manage") timer = setInterval(() => { if (!document.hidden) load(false).catch(() => {}); }, 1500);
+    list.scrollTop = 0;
+  }
+  function next() {
+    const id = queue.shift();
+    if (id) open(id, "add");
+  }
+  self.choose = (id) => { if (dlg.open) queue.push(id); else open(id, "add"); };
+  self.manage = (id) => open(id, "manage");
+
+  list.addEventListener("change", (e) => {
+    const c = e.target.closest("input[type=checkbox]");
+    if (!c) return;
+    const r = self.rows.find((x) => x.index === Number(c.dataset.i));
+    if (r) r.selected = c.checked;
+    summary();
+    patchProgress();
+  });
+  list.addEventListener("click", async (e) => {
+    const b = e.target.closest("[data-play]");
+    if (!b) return;
+    e.preventDefault();
+    const d = state.items.find((x) => x.id === self.id);
+    if (!d || b.disabled) return;
+    b.disabled = true;
+    const idx = Number(b.dataset.play);
+    if (await playFile(d, idx)) {
+      // playing a skipped file selects it
+      const c = list.querySelector(`input[data-i="${idx}"]`);
+      if (c) { c.checked = true; c.dispatchEvent(new Event("change", { bubbles: true })); }
+    }
+    b.disabled = false;
+  });
+  $("#files-all").addEventListener("change", (e) => {
+    checks().forEach((c) => { c.checked = e.target.checked; });
+    self.rows.forEach((r) => { r.selected = e.target.checked; });
+    summary();
+    patchProgress();
+  });
+  $("#files-cancel").onclick = () => dlg.close();
+  dlg.addEventListener("close", () => { clearInterval(timer); setTimeout(next, 150); });
+  $("#files-ok").onclick = async () => {
+    const files = checks().filter((c) => c.checked).map((c) => Number(c.dataset.i));
+    $("#files-ok").disabled = true;
+    try {
+      const nid = await api.setTorrentFiles(self.id, files, self.mode === "add");
+      if (self.mode === "add" && nid) state.selected = nid;
+      dlg.close();
+      await refresh();
+    } catch (e) {
+      $("#files-error").textContent = String(e);
+      $("#files-error").classList.remove("hidden");
+      $("#files-ok").disabled = false;
+    }
+  };
+  return self;
+})();
+$("#d-files").onclick = () => { const d = selectedItem(); if (d) Files.manage(d.id); };
+listen("torrent:choose", async (e) => {
+  await refresh(); // the new torrent has to be in the list before its dialog opens
+  state.selected = e.payload.id;
+  render();
+  Files.choose(e.payload.id);
+});
 
 // ---------- add dialog ----------
 const dlgAdd = $("#dlg-add");
@@ -845,6 +1013,8 @@ $("#btn-settings").onclick = async () => {
   $("#s-autostart").checked = s.startWithWindows;
   $("#s-clip").checked = s.monitorClipboard;
   $("#s-seed").value = s.seedTorrents ? "seed" : "stop";
+  $("#s-uplimit").value = s.uploadLimitKbps;
+  $("#s-ratio").value = s.seedRatio;
   $("#s-magnets").checked = s.handleMagnets;
   renderMagnetState();
   $("#s-tdir").textContent = s.categorize ? `${s.downloadDir}\\Torrents` : s.downloadDir;
@@ -891,6 +1061,8 @@ $("#s-save").onclick = async () => {
       startWithWindows: $("#s-autostart").checked,
       monitorClipboard: $("#s-clip").checked,
       seedTorrents: $("#s-seed").value === "seed",
+      uploadLimitKbps: Math.max(0, Math.floor(Number($("#s-uplimit").value) || 0)),
+      seedRatio: Math.max(0, Number($("#s-ratio").value) || 0),
       handleMagnets: $("#s-magnets").checked,
     });
     dlgSet.close();

@@ -679,6 +679,39 @@ body.resizing * { user-select: none; }
 .peer-empty:empty { display: none; }
 .kind { font-size: 10px; color: var(--muted); margin-left: 6px; }
 
+/* torrent file picker */
+#dlg-files { width: min(calc(680 * var(--u)), calc(100vw - 32px)); }
+#dlg-files[open] { display: flex; flex-direction: column; }
+#dlg-files form { display: flex; flex-direction: column; min-height: 0; flex: 1; }
+#dlg-files p:empty { display: none; }
+.files-bar { display: flex; align-items: center; gap: var(--sp-3); margin-bottom: var(--sp-2); }
+.files-bar label.files-all { display: flex; align-items: center; gap: var(--sp-2); margin: 0; color: var(--text); cursor: pointer; }
+.files-list {
+  min-height: calc(72 * var(--u)); max-height: min(calc(340 * var(--u)), 48vh); overflow-y: auto;
+  border: 1px solid var(--line); border-radius: var(--r-lg); background: var(--bg);
+}
+.files-list label.frow {
+  display: grid; grid-template-columns: auto minmax(0, 1fr) auto calc(44 * var(--u)) calc(64 * var(--u));
+  align-items: center; column-gap: var(--sp-3);
+  min-height: calc(36 * var(--u)); margin: 0; padding: 0 var(--sp-3);
+  color: var(--text); cursor: pointer;
+  border-bottom: 1px solid var(--line);
+  content-visibility: auto; contain-intrinsic-size: auto calc(36 * var(--u));
+  transition: background-color var(--t-fast) var(--ease);
+}
+.files-list label.frow:last-child { border-bottom: 0; }
+.files-list label.frow:hover { background: var(--hover); }
+.files-list label.frow:active { background: var(--press); }
+.frow .fname { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--fs-md); }
+.frow .fdir { color: var(--muted); }
+.frow .fsize, .frow .fpct { text-align: right; white-space: nowrap; }
+.frow .fpct { color: var(--text-2); }
+.frow .fplay { display: flex; justify-content: flex-end; }
+.frow .fplay .btn { opacity: 0; transition-property: opacity, background-color, color, transform; }
+.frow:hover .fplay .btn, .frow:focus-within .fplay .btn, .frow .fplay .btn:focus-visible { opacity: 1; }
+@media (hover: none) { .frow .fplay .btn { opacity: 1; } }
+.files-list::-webkit-scrollbar { width: 6px; }
+
 /* ---------- dialogs ---------- */
 dialog {
   width: min(calc(560 * var(--u)), calc(100vw - 32px));

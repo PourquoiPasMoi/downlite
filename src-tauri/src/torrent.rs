@@ -38,6 +38,14 @@ struct Meta {
     done_paused: bool,
     /// Resumed by hand after it finished: keep sharing it.
     share: bool,
+    /// Bytes sent over all sessions (the engine's own counter restarts at zero
+    /// whenever the torrent is stopped or the app restarts).
+    up_total: u64,
+    /// `up_total` when sharing last began; the stop-at-ratio rule counts from here.
+    seed_from: u64,
+    /// The engine's counter as last seen, to turn it into `up_total`.
+    #[serde(skip)]
+    up_last: u64,
 }
 
 /// A magnet link whose file list is still being fetched from peers.
@@ -47,6 +55,22 @@ struct Pending {
     created_at: u64,
     error: Option<String>,
     task: Option<tauri::async_runtime::JoinHandle<()>>,
+    /// The torrent is known and waits for the person to pick its files.
+    choose: Option<Choose>,
+}
+
+/// A torrent with several files that is not added to the engine yet: nothing
+/// is written to disk until the files are picked, so skipped files never appear.
+struct Choose {
+    bytes: Vec<u8>,
+    folder: Option<PathBuf>,
+    files: Vec<ChooseFile>,
+}
+
+struct ChooseFile {
+    index: usize,
+    name: String,
+    size: u64,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -86,6 +110,22 @@ pub struct TorrentView {
     /// Connected peers that already have the whole torrent.
     pub seeds: u32,
     pub seeding: bool,
+    /// Largest media file, the one the Play button opens.
+    pub play_file: Option<usize>,
+    pub files_total: usize,
+    pub files_selected: usize,
+}
+
+/// One file of a torrent, for the file picker.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FileRow {
+    pub index: usize,
+    pub name: String,
+    pub size: u64,
+    pub downloaded: u64,
+    pub selected: bool,
+    pub media: bool,
 }
 
 /// One connected peer, for the peer list in the details panel.
@@ -112,6 +152,8 @@ pub struct TorrentHub {
     /// The list as last sent to the window (JSON), so the ticker can skip
     /// sending the same idle list every second.
     last_sent: Mutex<Vec<u8>>,
+    /// Loopback server for Play, started on first use.
+    player: OnceCell<crate::stream::Server>,
 }
 
 impl TorrentHub {
@@ -126,6 +168,7 @@ impl TorrentHub {
             pending: Mutex::new(HashMap::new()),
             peer_counters: Mutex::new(HashMap::new()),
             last_sent: Mutex::new(Vec::new()),
+            player: OnceCell::new(),
         });
         // Torrents from the last run: bring the session back up to restore them.
         if !hub.meta.lock().unwrap().is_empty() {
@@ -185,7 +228,8 @@ impl TorrentHub {
                     }
                 }
                 let session = started.ok_or_else(|| format!("Could not start the torrent engine: {last_err}"))?;
-                apply_limit(&session, self.settings().speed_limit_kbps);
+                let st = self.settings();
+                apply_limits(&session, st.speed_limit_kbps, st.upload_limit_kbps);
                 Ok::<_, String>(session)
             })
             .await
@@ -270,7 +314,69 @@ impl TorrentHub {
                 .unwrap_or_else(|| meta.info_hash.as_string());
             folder = folder.join(name);
         }
-        self.add(AddTorrent::from_bytes(bytes.clone()), source, start, Some(folder)).await
+        if start && multi {
+            // Several files: ask which ones before anything is created.
+            if let Ok(info) = meta.info.data.clone().validate() {
+                let files = describe(&info);
+                if files.len() > 1 {
+                    let name = info.name().map(|n| n.to_string()).unwrap_or_else(|| meta.info_hash.as_string());
+                    return Ok(self.begin_choose(name, source, Choose { bytes: bytes.clone(), folder: Some(folder), files }));
+                }
+            }
+        }
+        self.add(AddTorrent::from_bytes(bytes.clone()), source, start, Some(folder), None).await
+    }
+
+    /// Park a torrent in the list as "Choose files" and tell the window to ask.
+    fn begin_choose(&self, name: String, source: String, choose: Choose) -> String {
+        let id = format!("{PENDING_PREFIX}{}", uuid::Uuid::new_v4());
+        self.pending.lock().unwrap().insert(
+            id.clone(),
+            Pending { name, source, created_at: now_ms(), error: None, task: None, choose: Some(choose) },
+        );
+        let _ = self.app.emit("torrent:choose", serde_json::json!({ "id": id }));
+        self.emit();
+        id
+    }
+
+    /// A magnet link: once its file list is known, one file goes straight in,
+    /// several wait for the picker. Returns true when it waits.
+    async fn add_magnet(self: &Arc<Self>, magnet: String, start: bool, pending_id: &str) -> Result<bool, String> {
+        if !start {
+            self.add(AddTorrent::from_url(magnet.clone()), magnet, false, None, None).await?;
+            return Ok(false);
+        }
+        let session = self.session().await?;
+        let resp = session
+            .add_torrent(
+                AddTorrent::from_url(magnet.clone()),
+                Some(AddTorrentOptions { list_only: true, ..Default::default() }),
+            )
+            .await
+            .map_err(|e| format!("Could not add the torrent: {e:#}"))?;
+        let listed = match resp {
+            AddTorrentResponse::ListOnly(l) => l,
+            AddTorrentResponse::AlreadyManaged(_, h) => {
+                return Err(format!("\"{}\" is already in the list", h.name().unwrap_or_else(|| "This torrent".into())))
+            }
+            AddTorrentResponse::Added(..) => return Err("Unexpected answer from the torrent engine".into()),
+        };
+        let files = describe(&listed.info);
+        if files.len() <= 1 {
+            self.add(AddTorrent::from_bytes(listed.torrent_bytes), magnet, true, None, None).await?;
+            return Ok(false);
+        }
+        let name = listed.info.name().map(|n| n.to_string()).unwrap_or_else(|| listed.info_hash.as_string());
+        {
+            let mut pending = self.pending.lock().unwrap();
+            let Some(p) = pending.get_mut(pending_id) else { return Ok(true) }; // removed meanwhile
+            p.name = name;
+            p.task = None;
+            p.choose = Some(Choose { bytes: listed.torrent_bytes.to_vec(), folder: None, files });
+        }
+        let _ = self.app.emit("torrent:choose", serde_json::json!({ "id": pending_id }));
+        self.emit();
+        Ok(true)
     }
 
     fn add_pending(self: &Arc<Self>, magnet: String, start: bool) -> String {
@@ -281,12 +387,13 @@ impl TorrentHub {
         let task = tauri::async_runtime::spawn(async move {
             // Folder left to the engine: it only learns whether there are
             // several files once peers send the file list.
-            let res = hub.add(AddTorrent::from_url(src.clone()), src, start, None).await;
+            let res = hub.add_magnet(src, start, &tid).await;
             let mut pending = hub.pending.lock().unwrap();
             match res {
-                Ok(_) => {
+                Ok(false) => {
                     pending.remove(&tid);
                 }
+                Ok(true) => {}
                 Err(e) => {
                     if let Some(p) = pending.get_mut(&tid) {
                         p.error = Some(e);
@@ -297,7 +404,7 @@ impl TorrentHub {
         });
         self.pending.lock().unwrap().insert(
             id.clone(),
-            Pending { name, source: magnet, created_at: now_ms(), error: None, task: Some(task) },
+            Pending { name, source: magnet, created_at: now_ms(), error: None, task: Some(task), choose: None },
         );
         self.emit();
         id
@@ -309,6 +416,7 @@ impl TorrentHub {
         source: String,
         start: bool,
         folder: Option<PathBuf>,
+        only_files: Option<Vec<usize>>,
     ) -> Result<String, String> {
         let session = self.session().await?;
         if let Some(f) = &folder {
@@ -316,6 +424,7 @@ impl TorrentHub {
         }
         let opts = AddTorrentOptions {
             paused: !start,
+            only_files,
             output_folder: folder.map(|f| f.to_string_lossy().to_string()),
             overwrite: true, // lets an interrupted download pick up its existing pieces
             ..Default::default()
@@ -348,6 +457,11 @@ impl TorrentHub {
 
     pub async fn start(&self, id: &str) -> Result<(), String> {
         if id.starts_with(PENDING_PREFIX) {
+            let waiting = self.pending.lock().unwrap().get(id).is_some_and(|p| p.choose.is_some());
+            if waiting {
+                let _ = self.app.emit("torrent:choose", serde_json::json!({ "id": id }));
+                return Ok(());
+            }
             return Err("Still getting the file list from peers".into());
         }
         let session = self.session().await?;
@@ -356,6 +470,9 @@ impl TorrentHub {
         if let Some(m) = self.meta.lock().unwrap().get_mut(&t.info_hash().as_string()) {
             m.done_paused = false;
             m.share = finished;
+            if finished {
+                m.seed_from = m.up_total; // the ratio rule counts from this share
+            }
         }
         self.save_meta();
         if t.is_paused() {
@@ -519,10 +636,152 @@ impl TorrentHub {
         Ok(())
     }
 
-    pub fn set_speed_limit(&self, kbps: u64) {
+    pub fn set_limits(&self, down_kbps: u64, up_kbps: u64) {
         if let Some(s) = self.session.get() {
-            apply_limit(s, kbps);
+            apply_limits(s, down_kbps, up_kbps);
         }
+    }
+
+    // ---------- files and playing ----------
+
+    pub(crate) fn stream_target(&self, hash: &str) -> Option<Arc<ManagedTorrent>> {
+        let s = self.session.get()?;
+        self.find(s, hash)
+    }
+
+    /// The files of a torrent with their size, progress and whether they are selected.
+    pub async fn files(&self, id: &str) -> Result<Vec<FileRow>, String> {
+        if id.starts_with(PENDING_PREFIX) {
+            let pending = self.pending.lock().unwrap();
+            let c = pending.get(id).and_then(|p| p.choose.as_ref()).ok_or("Still getting the file list from peers")?;
+            return Ok(c
+                .files
+                .iter()
+                .map(|f| FileRow {
+                    index: f.index,
+                    name: f.name.clone(),
+                    size: f.size,
+                    downloaded: 0,
+                    selected: true,
+                    media: crate::stream::media_mime(&f.name).is_some(),
+                })
+                .collect());
+        }
+        let s = self.session().await?;
+        let t = self.handle(&s, id)?;
+        let only = t.only_files();
+        let progress = t.stats().file_progress;
+        t.with_metadata(|m| {
+            m.file_infos
+                .iter()
+                .enumerate()
+                .filter(|(_, f)| !f.attrs.padding)
+                .map(|(i, f)| {
+                    let name = f.relative_filename.to_string_lossy().replace(std::path::MAIN_SEPARATOR, "/");
+                    FileRow {
+                        index: i,
+                        size: f.len,
+                        downloaded: progress.get(i).copied().unwrap_or(0).min(f.len),
+                        selected: only.as_ref().is_none_or(|v| v.contains(&i)),
+                        media: crate::stream::media_mime(&name).is_some(),
+                        name,
+                    }
+                })
+                .collect()
+        })
+        .map_err(|e| format!("{e:#}"))
+    }
+
+    /// Download only these files. With `start`, or when the torrent had finished
+    /// and now has something left to get, it is started as well.
+    pub async fn set_files(self: &Arc<Self>, id: &str, selected: Vec<usize>, start: bool) -> Result<String, String> {
+        if selected.is_empty() {
+            return Err("Pick at least one file".into());
+        }
+        if id.starts_with(PENDING_PREFIX) {
+            // First pick: only now is the torrent added, with just these files.
+            let (bytes, folder, source) = {
+                let pending = self.pending.lock().unwrap();
+                let p = pending.get(id).ok_or("This torrent is no longer in the list")?;
+                let c = p.choose.as_ref().ok_or("Still getting the file list from peers")?;
+                (c.bytes.clone(), c.folder.clone(), p.source.clone())
+            };
+            let new_id = self.add(AddTorrent::from_bytes(bytes), source, true, folder, Some(selected)).await?;
+            self.pending.lock().unwrap().remove(id);
+            self.emit();
+            return Ok(new_id);
+        }
+        let s = self.session().await?;
+        let t = self.handle(&s, id)?;
+        let was_finished = t.stats().finished;
+        t.wait_until_initialized().await.map_err(|e| format!("{e:#}"))?;
+        let set: std::collections::HashSet<usize> = selected.into_iter().collect();
+        s.update_only_files(&t, &set).await.map_err(|e| format!("{e:#}"))?;
+        let finished = t.stats().finished;
+        if !finished {
+            if let Some(m) = self.meta.lock().unwrap().get_mut(&t.info_hash().as_string()) {
+                m.completed_at = None;
+            }
+            self.save_meta();
+        }
+        if start || (was_finished && !finished) {
+            self.start(id).await?;
+        }
+        self.emit();
+        Ok(id.to_string())
+    }
+
+    /// Play a media file while it downloads: select it if it was skipped, start
+    /// the torrent, wait briefly for the first piece, then open the player.
+    pub async fn play(self: &Arc<Self>, id: &str, file: usize) -> Result<(), String> {
+        let s = self.session().await?;
+        let t = self.handle(&s, id)?;
+        let hash = t.info_hash().as_string();
+        let (name, _) = t
+            .with_metadata(|m| m.file_infos.get(file).map(|f| (f.relative_filename.to_string_lossy().to_string(), f.len)))
+            .map_err(|e| format!("{e:#}"))?
+            .ok_or("No such file in this torrent")?;
+        let base = name.rsplit(['/', std::path::MAIN_SEPARATOR]).next().unwrap_or(&name).to_string();
+        if crate::stream::media_mime(&base).is_none() {
+            return Err("This file is not a video or audio file".into());
+        }
+        t.wait_until_initialized().await.map_err(|e| format!("{e:#}"))?;
+        if let Some(mut v) = t.only_files() {
+            if !v.contains(&file) {
+                v.push(file);
+                s.update_only_files(&t, &v.into_iter().collect()).await.map_err(|e| format!("{e:#}"))?;
+                if let Some(m) = self.meta.lock().unwrap().get_mut(&hash) {
+                    m.completed_at = None;
+                }
+                self.save_meta();
+            }
+        }
+        self.start(id).await?;
+
+        let server = self
+            .player
+            .get_or_try_init(|| crate::stream::start(self.clone()))
+            .await?;
+        // Give the first piece a little while to arrive, so the player does not
+        // open on an empty stream; slow torrents open anyway.
+        if let Ok(mut st) = t.clone().stream(file).await {
+            use tokio::io::AsyncReadExt;
+            let mut one = [0u8; 1];
+            let _ = tokio::time::timeout(Duration::from_secs(20), st.read(&mut one)).await;
+        }
+        let url = format!(
+            "http://127.0.0.1:{}/{}/{}/{}/{}",
+            server.port,
+            server.token,
+            hash,
+            file,
+            percent_encoding::utf8_percent_encode(&base, percent_encoding::NON_ALPHANUMERIC)
+        );
+        let key = format!("play-{}-{file}", &hash[..8.min(hash.len())]);
+        let dir = self.data_dir.join("play");
+        crate::stream::open_in_player(&self.app, &dir, &key, &base, &url)?;
+        self.emit();
+        Ok(())
     }
 
     fn handle(&self, session: &Session, id: &str) -> Result<Arc<ManagedTorrent>, String> {
@@ -552,7 +811,7 @@ impl TorrentHub {
                 total_size: None,
                 downloaded: 0,
                 resumable: true,
-                status: if p.error.is_some() { "error" } else { "connecting" },
+                status: if p.error.is_some() { "error" } else if p.choose.is_some() { "paused" } else { "connecting" },
                 stopping: false,
                 error: p.error.clone(),
                 category: CATEGORY,
@@ -567,6 +826,9 @@ impl TorrentHub {
                 peers_seen: 0,
                 seeds: 0,
                 seeding: false,
+                play_file: None,
+                files_total: 0,
+                files_selected: 0,
             });
         }
         out.sort_by_key(|v| v.created_at);
@@ -585,20 +847,40 @@ impl TorrentHub {
             (TorrentStatsState::Live, _) => "downloading",
         };
         let folder = t.output_folder().to_path_buf();
-        let segments = t
-            .with_metadata(|meta| {
-                meta.file_infos
-                    .iter()
-                    .enumerate()
-                    .map(|(i, f)| FileView {
-                        start: f.offset_in_torrent,
-                        end: f.offset_in_torrent + f.len,
+        // Only the files that are selected count: they make up the segments
+        // (laid end to end), the total and the progress.
+        let only = t.only_files();
+        let (mut segments, mut files_total, mut play_file) = (Vec::new(), 0usize, None::<(usize, u64)>);
+        let _ = t.with_metadata(|meta| {
+            let mut offset = 0u64;
+            for (i, f) in meta.file_infos.iter().enumerate().filter(|(_, f)| !f.attrs.padding) {
+                files_total += 1;
+                let name = f.relative_filename.to_string_lossy().to_string();
+                if crate::stream::media_mime(&name).is_some() && play_file.is_none_or(|(_, len)| f.len > len) {
+                    play_file = Some((i, f.len));
+                }
+                if only.as_ref().is_none_or(|v| v.contains(&i)) {
+                    segments.push(FileView {
+                        start: offset,
+                        end: offset + f.len,
                         downloaded: st.file_progress.get(i).copied().unwrap_or(0).min(f.len),
-                        name: f.relative_filename.to_string_lossy().to_string(),
-                    })
-                    .collect::<Vec<_>>()
-            })
-            .unwrap_or_default();
+                        name,
+                    });
+                    offset += f.len;
+                }
+            }
+        });
+        let selected_total: u64 = segments.last().map(|s| s.end).unwrap_or(0);
+        let files_selected = segments.len();
+        let (total_size, downloaded) = if files_total == 0 {
+            (st.total_bytes, st.progress_bytes)
+        } else if st.finished {
+            (selected_total, selected_total)
+        } else if st.file_progress.is_empty() {
+            (selected_total, st.progress_bytes.min(selected_total))
+        } else {
+            (selected_total, segments.iter().map(|s| s.downloaded).sum())
+        };
         let source = if m.source.is_empty() {
             format!("magnet:?xt=urn:btih:{hash}")
         } else {
@@ -606,15 +888,15 @@ impl TorrentHub {
         };
         let downloading = status == "downloading";
         let speed = if downloading { live.map(|l| l.download_speed.as_bytes()).unwrap_or(0) } else { 0 };
-        let eta = (speed > 0).then(|| st.total_bytes.saturating_sub(st.progress_bytes) / speed);
+        let eta = (speed > 0).then(|| total_size.saturating_sub(downloaded) / speed);
         TorrentView {
             kind: "torrent",
             id: format!("{PREFIX}{hash}"),
             url: source,
             file_name: t.name().unwrap_or_else(|| hash.to_string()),
             save_dir: folder.to_string_lossy().to_string(),
-            total_size: Some(st.total_bytes),
-            downloaded: st.progress_bytes,
+            total_size: Some(total_size),
+            downloaded,
             resumable: true,
             status,
             stopping: false,
@@ -627,10 +909,13 @@ impl TorrentHub {
             connections: live.map(|l| l.snapshot.peer_stats.live as usize).unwrap_or(0),
             segments,
             upload_speed: if !paused { live.map(|l| l.upload_speed.as_bytes()).unwrap_or(0) } else { 0 },
-            uploaded: st.uploaded_bytes,
+            uploaded: m.up_total.max(st.uploaded_bytes),
             peers_seen: live.map(|l| l.snapshot.peer_stats.seen).unwrap_or(0),
             seeds: live.map(|l| l.snapshot.peer_stats.live_seeders).unwrap_or(0),
             seeding: st.finished && !paused,
+            play_file: play_file.map(|(i, _)| i),
+            files_total,
+            files_selected,
         }
     }
 
@@ -645,6 +930,8 @@ impl TorrentHub {
     fn spawn_ticker(self: Arc<Self>) {
         tauri::async_runtime::spawn(async move {
             let mut was_empty = true;
+            let mut ticks = 0u64;
+            let mut dirty = false; // upload counts not saved yet
             loop {
                 tokio::time::sleep(Duration::from_secs(1)).await;
                 let Some(s) = self.session.get().cloned() else {
@@ -654,21 +941,38 @@ impl TorrentHub {
                     }
                     continue;
                 };
-                let seed = self.settings().seed_torrents;
+                let cfg = self.settings();
+                let seed = cfg.seed_torrents;
+                let ratio = cfg.seed_ratio;
                 let mut changed = false;
+                ticks += 1;
                 for t in all(&s) {
                     let st = t.stats();
                     let hash = t.info_hash().as_string();
                     let (newly_done, stop_sharing) = {
                         let mut meta = self.meta.lock().unwrap();
                         let m = meta.entry(hash.clone()).or_insert_with(|| Meta { created_at: now_ms(), ..Default::default() });
+                        // Count what was sent, across stops and restarts.
+                        let sent = st.uploaded_bytes;
+                        let delta = if sent >= m.up_last { sent - m.up_last } else { sent };
+                        m.up_last = sent;
+                        if delta > 0 {
+                            m.up_total += delta;
+                            dirty = true;
+                        }
                         let newly_done = st.finished && m.completed_at.is_none();
                         if newly_done {
                             m.completed_at = Some(now_ms());
                         }
-                        let stop_sharing = st.finished && !seed && !t.is_paused() && !m.done_paused && !m.share;
+                        let sharing = st.finished && !t.is_paused();
+                        let ratio_hit = sharing
+                            && ratio > 0.0
+                            && st.total_bytes > 0
+                            && (m.up_total.saturating_sub(m.seed_from)) as f64 >= ratio * st.total_bytes as f64;
+                        let stop_sharing = sharing && !m.done_paused && ((!seed && !m.share) || ratio_hit);
                         if stop_sharing {
                             m.done_paused = true;
+                            m.share = false;
                         }
                         (newly_done, stop_sharing)
                     };
@@ -680,7 +984,8 @@ impl TorrentHub {
                         crate::notify(&self.app, "Torrent complete", &t.name().unwrap_or_default());
                     }
                 }
-                if changed {
+                if changed || (dirty && ticks % 30 == 0) {
+                    dirty = false;
                     self.save_meta();
                 }
                 let list = self.list();
@@ -704,13 +1009,23 @@ impl TorrentHub {
     }
 }
 
+/// The real files of a torrent (padding files left out) with their engine index.
+fn describe<B: AsRef<[u8]>>(info: &librqbit::ValidatedTorrentMetaV1Info<B>) -> Vec<ChooseFile> {
+    info.iter_file_details()
+        .enumerate()
+        .filter(|(_, d)| !d.attrs().padding)
+        .map(|(index, d)| ChooseFile { index, name: d.filename.to_vec().join("/"), size: d.len })
+        .collect()
+}
+
 fn all(s: &Session) -> Vec<Arc<ManagedTorrent>> {
     s.with_torrents(|it| it.map(|(_, t)| t.clone()).collect())
 }
 
-fn apply_limit(s: &Session, kbps: u64) {
-    let bps = (kbps.saturating_mul(1024)).min(u32::MAX as u64) as u32;
-    s.ratelimits.set_download_bps(std::num::NonZeroU32::new(bps));
+fn apply_limits(s: &Session, down_kbps: u64, up_kbps: u64) {
+    let bps = |kbps: u64| std::num::NonZeroU32::new((kbps.saturating_mul(1024)).min(u32::MAX as u64) as u32);
+    s.ratelimits.set_download_bps(bps(down_kbps));
+    s.ratelimits.set_upload_bps(bps(up_kbps));
 }
 
 /// The `dn=` (display name) of a magnet link.

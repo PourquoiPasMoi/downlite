@@ -67,6 +67,7 @@
       <symbol id="i-puzzle" viewBox="0 0 24 24"><path d="M15.39 4.39a1 1 0 0 0 1.68-.47 2.5 2.5 0 1 1 3.01 3.01 1 1 0 0 0-.47 1.68l1.68 1.68a2.41 2.41 0 0 1 0 3.42l-1.61 1.61a.98.98 0 0 1-1.31-.08 2.5 2.5 0 1 0-3.62 3.62.98.98 0 0 1 .08 1.31l-1.61 1.61a2.41 2.41 0 0 1-3.42 0l-1.58-1.58a1 1 0 0 0-1.68.47 2.5 2.5 0 1 1-3.01-3.01 1 1 0 0 0 .47-1.68l-1.68-1.68a2.41 2.41 0 0 1 0-3.42L4.4 8.72a.98.98 0 0 1 1.31.08 2.5 2.5 0 1 0 3.62-3.62.98.98 0 0 1-.08-1.31l1.61-1.61a2.41 2.41 0 0 1 3.42 0z"/></symbol>
       <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4M12 8h.01"/></symbol>
       <symbol id="i-upload" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><g class="ip-up"><path d="m17 8-5-5-5 5"/><path d="M12 3v12"/></g></symbol>
+      <symbol id="i-list" viewBox="0 0 24 24"><path d="m3 17 2 2 4-4"/><path d="m3 7 2 2 4-4"/><path d="M13 6h8"/><path d="M13 12h8"/><path d="M13 18h8"/></symbol>
       <symbol id="i-download" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><g class="ip-dl"><path d="m7 10 5 5 5-5"/><path d="M12 15V3"/></g></symbol>
     </defs>
   </svg>
@@ -153,6 +154,8 @@
           </div>
           <span class="grow"></span>
           <div class="details-actions">
+            <button id="d-play" class="btn ghost hidden" title="Play while it downloads"><svg class="i"><use href="#i-play"/></svg><span class="lbl">Play</span></button>
+            <button id="d-files" class="btn ghost hidden" title="Choose which files to download"><svg class="i"><use href="#i-list"/></svg><span class="lbl">Files</span></button>
             <button id="d-seed" class="btn ghost hidden"><svg class="i"><use href="#i-upload"/></svg><span class="lbl">Start seeding</span></button>
             <button id="d-open" class="btn ghost" title="Open"><svg class="i"><use href="#i-open"/></svg><span class="lbl">Open</span></button>
             <button id="d-folder" class="btn ghost" title="Show in folder"><svg class="i"><use href="#i-folder"/></svg><span class="lbl">Show in folder</span></button>
@@ -241,6 +244,26 @@
         <button type="button" id="add-cancel" class="btn">Cancel</button>
         <button type="button" id="add-later" class="btn">Download later</button>
         <button type="button" id="add-start" class="btn primary">Start download</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Torrent files: pick what to download; later also Play per media file -->
+  <dialog id="dlg-files" class="files-dlg">
+    <form method="dialog">
+      <h2 id="files-title">Choose files</h2>
+      <p class="muted" id="files-sub"></p>
+      <div class="files-bar">
+        <label class="files-all"><input type="checkbox" id="files-all" /> All files</label>
+        <span class="grow"></span>
+        <span class="mono muted" id="files-sum"></span>
+      </div>
+      <div class="files-list" id="files-list" role="list"></div>
+      <div id="files-error" class="error hidden"></div>
+      <div class="actions">
+        <span class="grow"></span>
+        <button type="button" id="files-cancel" class="btn">Cancel</button>
+        <button type="button" id="files-ok" class="btn primary">Download selected</button>
       </div>
     </form>
   </dialog>
@@ -375,6 +398,11 @@
             </select>
           </label>
           <p class="muted small">Stopping is the default, so a finished torrent stops using your upload. To share one anyway, select it and press Start seeding.</p>
+          <div class="fields">
+            <label>Upload speed limit, KB/s <input id="s-uplimit" type="number" min="0" placeholder="0 = none" /></label>
+            <label>Stop sharing at ratio <input id="s-ratio" type="number" min="0" step="0.1" placeholder="0 = never" /></label>
+          </div>
+          <p class="muted small">The ratio is what a torrent has sent divided by its size, so 1 stops it after sharing one full copy. It applies to every finished torrent that is sharing, including ones you started by hand. The upload limit is shared by all torrents.</p>
           <div class="handler">
             <label class="check"><input type="checkbox" id="s-magnets" /> Open magnet links and .torrent files with DownLite</label>
             <p class="muted small" id="s-magnet-state"></p>

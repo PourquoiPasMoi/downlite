@@ -95,6 +95,31 @@ async fn seed_for_manual_testing() {
         let data: Vec<u8> = (0..size).map(|j| ((j * 31 + i * 7) % 251) as u8).collect();
         std::fs::write(content.join("Sample Pack").join(format!("part-{}.bin", i + 1)), data).unwrap();
     }
+    // a playable file: 44 s of a slowly rising tone, 16-bit mono WAV
+    {
+        let (rate, secs) = (44_100u32, 44u32);
+        let n = (rate * secs) as usize;
+        let mut wav = Vec::with_capacity(44 + n * 2);
+        wav.extend_from_slice(b"RIFF");
+        wav.extend_from_slice(&((36 + n * 2) as u32).to_le_bytes());
+        wav.extend_from_slice(b"WAVEfmt ");
+        wav.extend_from_slice(&16u32.to_le_bytes());
+        wav.extend_from_slice(&1u16.to_le_bytes());
+        wav.extend_from_slice(&1u16.to_le_bytes());
+        wav.extend_from_slice(&rate.to_le_bytes());
+        wav.extend_from_slice(&(rate * 2).to_le_bytes());
+        wav.extend_from_slice(&2u16.to_le_bytes());
+        wav.extend_from_slice(&16u16.to_le_bytes());
+        wav.extend_from_slice(b"data");
+        wav.extend_from_slice(&((n * 2) as u32).to_le_bytes());
+        let mut phase = 0f64;
+        for i in 0..n {
+            let freq = 220.0 + 220.0 * (i as f64 / n as f64);
+            phase += 2.0 * std::f64::consts::PI * freq / rate as f64;
+            wav.extend_from_slice(&((phase.sin() * 9000.0) as i16).to_le_bytes());
+        }
+        std::fs::write(content.join("Sample Pack").join("clip.wav"), wav).unwrap();
+    }
     let made = create_torrent(
         &content.join("Sample Pack"),
         CreateTorrentOptions { name: Some("Sample Pack"), trackers: vec![], piece_length: Some(256 * 1024) },
@@ -131,4 +156,45 @@ async fn seed_for_manual_testing() {
     std::fs::write(dir.join("port.txt"), session.listen_addr().unwrap().port().to_string()).unwrap();
     std::fs::write(dir.join("hash.txt"), h.info_hash().as_string()).unwrap();
     tokio::time::sleep(Duration::from_secs(600)).await;
+}
+
+/// Manual helper: downloads "Sample Pack.torrent" from SEED_DIR into SEED_DIR\leech over local
+/// peer discovery and prints the speed, to see what another peer gets from the app.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore]
+async fn leech_for_manual_testing() {
+    let dir = std::path::PathBuf::from(std::env::var("SEED_DIR").expect("SEED_DIR"));
+    let out = dir.join("leech");
+    let _ = std::fs::remove_dir_all(&out);
+    std::fs::create_dir_all(&out).unwrap();
+    let bytes = std::fs::read(dir.join("Sample Pack.torrent")).unwrap();
+    let session = Session::new_with_opts(
+        out.clone(),
+        SessionOptions {
+            dht: None,
+            listen: Some(ListenerOptions {
+                mode: ListenerMode::TcpOnly,
+                listen_addr: (std::net::Ipv4Addr::UNSPECIFIED, 0).into(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    let h = session
+        .add_torrent(
+            AddTorrent::from_bytes(bytes),
+            Some(AddTorrentOptions { overwrite: true, output_folder: Some(out.to_string_lossy().into()), ..Default::default() }),
+        )
+        .await
+        .unwrap()
+        .into_handle()
+        .unwrap();
+    let t0 = Instant::now();
+    while !h.stats().finished && t0.elapsed() < Duration::from_secs(300) {
+        println!("{:>4}s {}", t0.elapsed().as_secs(), h.stats());
+        tokio::time::sleep(Duration::from_secs(2)).await;
+    }
+    println!("leech ended after {}s: {}", t0.elapsed().as_secs(), h.stats());
 }

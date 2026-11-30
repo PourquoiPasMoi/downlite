@@ -130,6 +130,21 @@ pub async fn refresh_torrent_peers(hub: Hub<'_>, id: String) -> Result<(), Strin
 }
 
 #[tauri::command]
+pub async fn torrent_files(hub: Hub<'_>, id: String) -> Result<Vec<crate::torrent::FileRow>, String> {
+    hub.files(&id).await
+}
+
+#[tauri::command]
+pub async fn set_torrent_files(hub: Hub<'_>, id: String, files: Vec<usize>, start: Option<bool>) -> Result<String, String> {
+    hub.inner().set_files(&id, files, start.unwrap_or(false)).await
+}
+
+#[tauri::command]
+pub async fn play_torrent_file(hub: Hub<'_>, id: String, file: usize) -> Result<(), String> {
+    hub.inner().play(&id, file).await
+}
+
+#[tauri::command]
 pub fn magnet_handler_status() -> crate::assoc::HandlerStatus {
     crate::assoc::status()
 }
@@ -263,7 +278,7 @@ pub fn get_settings(mgr: Mgr<'_>) -> Settings {
 pub fn update_settings(app: AppHandle, mgr: Mgr<'_>, hub: Hub<'_>, settings: Settings) -> Result<Settings, String> {
     let before = mgr.settings().handle_magnets;
     let saved = mgr.inner().update_settings(settings)?;
-    hub.set_speed_limit(saved.speed_limit_kbps);
+    hub.set_limits(saved.speed_limit_kbps, saved.upload_limit_kbps);
     if saved.handle_magnets && !before {
         crate::assoc::register()?;
     } else if !saved.handle_magnets && before {

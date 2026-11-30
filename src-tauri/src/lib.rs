@@ -4,6 +4,7 @@ mod clipboard;
 mod commands;
 pub mod engine;
 mod extension;
+mod stream;
 mod torrent;
 mod updater;
 
@@ -395,6 +396,9 @@ pub fn run() {
             commands::open_browser_extensions,
             commands::torrent_peers,
             commands::refresh_torrent_peers,
+            commands::torrent_files,
+            commands::set_torrent_files,
+            commands::play_torrent_file,
             commands::magnet_handler_status,
             commands::open_default_apps,
         ])

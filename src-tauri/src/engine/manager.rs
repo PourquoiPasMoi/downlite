@@ -671,6 +671,7 @@ fn view_of(job: &Job) -> DownloadView {
 fn clamp_settings(s: &mut Settings) {
     s.connections = s.connections.clamp(1, 32);
     s.max_active = s.max_active.clamp(1, 20);
+    s.seed_ratio = if s.seed_ratio.is_finite() { s.seed_ratio.clamp(0.0, 1000.0) } else { 0.0 };
     if !["none", "exit", "sleep", "shutdown"].contains(&s.schedule.on_complete.as_str()) {
         s.schedule.on_complete = "none".into();
     }
