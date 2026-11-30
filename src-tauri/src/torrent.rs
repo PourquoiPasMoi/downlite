@@ -22,6 +22,10 @@ use tokio::sync::OnceCell;
 use crate::engine::util::now_ms;
 use crate::engine::DownloadManager;
 
+/// File names in the player address: keep dots, dashes and underscores readable.
+const URL_NAME: &percent_encoding::AsciiSet =
+    &percent_encoding::NON_ALPHANUMERIC.remove(b'.').remove(b'-').remove(b'_');
+
 pub const PREFIX: &str = "t:";
 const PENDING_PREFIX: &str = "tp:";
 const CATEGORY: &str = "Torrents";
@@ -60,7 +64,9 @@ struct Pending {
 }
 
 /// A torrent with several files that is not added to the engine yet: nothing
-/// is written to disk until the files are picked, so skipped files never appear.
+/// is created on disk until the files are picked. (The engine still makes an
+/// empty placeholder for each skipped file and fills the few bytes that share a
+/// piece with a picked file; the skipped files themselves are not downloaded.)
 struct Choose {
     bytes: Vec<u8>,
     folder: Option<PathBuf>,
@@ -315,7 +321,12 @@ impl TorrentHub {
             folder = folder.join(name);
         }
         if start && multi {
-            // Several files: ask which ones before anything is created.
+            // Several files: ask which ones before anything is created. Say so
+            // now if it is in the list already, rather than after the picking.
+            let session = self.session().await?;
+            if let Some(t) = self.find(&session, &meta.info_hash.as_string()) {
+                return Err(format!("\"{}\" is already in the list", t.name().unwrap_or_else(|| "This torrent".into())));
+            }
             if let Ok(info) = meta.info.data.clone().validate() {
                 let files = describe(&info);
                 if files.len() > 1 {
@@ -737,7 +748,7 @@ impl TorrentHub {
         let s = self.session().await?;
         let t = self.handle(&s, id)?;
         let hash = t.info_hash().as_string();
-        let (name, _) = t
+        let (name, flen) = t
             .with_metadata(|m| m.file_infos.get(file).map(|f| (f.relative_filename.to_string_lossy().to_string(), f.len)))
             .map_err(|e| format!("{e:#}"))?
             .ok_or("No such file in this torrent")?;
@@ -756,7 +767,13 @@ impl TorrentHub {
                 self.save_meta();
             }
         }
-        self.start(id).await?;
+        // A file that is already complete plays from disk: no need to restart
+        // (and so start sharing) a stopped or finished torrent.
+        let on_disk = t.stats().file_progress.get(file).is_some_and(|&n| n >= flen)
+            && t.only_files().is_none_or(|v| v.contains(&file));
+        if !on_disk {
+            self.start(id).await?;
+        }
 
         let server = self
             .player
@@ -775,7 +792,7 @@ impl TorrentHub {
             server.token,
             hash,
             file,
-            percent_encoding::utf8_percent_encode(&base, percent_encoding::NON_ALPHANUMERIC)
+            percent_encoding::utf8_percent_encode(&base, URL_NAME)
         );
         let key = format!("play-{}-{file}", &hash[..8.min(hash.len())]);
         let dir = self.data_dir.join("play");
@@ -808,7 +825,7 @@ impl TorrentHub {
                 url: p.source.clone(),
                 file_name: p.name.clone(),
                 save_dir: self.save_dir().to_string_lossy().to_string(),
-                total_size: None,
+                total_size: p.choose.as_ref().map(|c| c.files.iter().map(|f| f.size).sum()),
                 downloaded: 0,
                 resumable: true,
                 status: if p.error.is_some() { "error" } else if p.choose.is_some() { "paused" } else { "connecting" },

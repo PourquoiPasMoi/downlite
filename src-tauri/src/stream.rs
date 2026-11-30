@@ -183,16 +183,37 @@ async fn handle(mut sock: TcpStream, hub: Arc<TorrentHub>, secret: &str) -> std:
     Ok(())
 }
 
-/// Open the address in the system's media player. A small playlist file is
-/// opened with whatever app Windows uses for playlists (the media player), as
-/// a player cannot be given an address through "open with" otherwise. If that
-/// fails the address goes to the browser, which plays the common formats.
+/// Open the address in a media player.
+///
+/// A player cannot be given an address through "open with", so, in order:
+/// 1. the program Windows uses for this kind of file, started with the address
+///    (VLC, MPC-HC, mpv and the like; store apps such as the new Media Player
+///    cannot be started with an address, so they do not count);
+/// 2. the program Windows uses for playlists (.m3u), given a small playlist;
+/// 3. the default browser, for formats it plays by itself (mp4, webm, mp3...);
+/// 4. the playlist file through the shell, which makes Windows ask which app
+///    to use (tick "always" there and the next Play goes straight to it).
 pub fn open_in_player(app: &AppHandle, dir: &Path, key: &str, title: &str, url: &str) -> Result<(), String> {
+    let ext = title.rsplit_once('.').map(|(_, e)| format!(".{}", e.to_ascii_lowercase()));
+    if let Some(ext) = &ext {
+        if launch_handler(ext, url) {
+            return Ok(());
+        }
+    }
     let _ = std::fs::create_dir_all(dir);
     let list = dir.join(format!("{key}.m3u"));
     let title: String = title.chars().filter(|c| !c.is_control()).collect();
     let text = format!("#EXTM3U\r\n#EXTINF:-1,{title}\r\n{url}\r\n");
-    if std::fs::write(&list, text).is_ok()
+    let wrote = std::fs::write(&list, text).is_ok();
+    let browser_ok = matches!(
+        ext.as_deref(),
+        Some(".mp4" | ".m4v" | ".webm" | ".mp3" | ".m4a" | ".aac" | ".flac" | ".wav" | ".ogg" | ".oga" | ".opus")
+    );
+    if wrote && launch_handler(".m3u", &list.to_string_lossy()) {
+        return Ok(());
+    }
+    if !browser_ok
+        && wrote
         && app.opener().open_path(list.to_string_lossy(), None::<&str>).is_ok()
     {
         return Ok(());
@@ -200,9 +221,131 @@ pub fn open_in_player(app: &AppHandle, dir: &Path, key: &str, title: &str, url: 
     app.opener().open_url(url, None::<&str>).map_err(|e| format!("Could not open a player: {e}"))
 }
 
+/// The "open" command Windows has registered for an extension.
+#[cfg(windows)]
+fn assoc_command(ext: &str) -> Option<String> {
+    use windows_sys::Win32::UI::Shell::AssocQueryStringW;
+    let wide = |s: &str| s.encode_utf16().chain(Some(0)).collect::<Vec<u16>>();
+    let (ext, verb) = (wide(ext), wide("open"));
+    let mut buf = vec![0u16; 2048];
+    let mut len = buf.len() as u32;
+    // 1024 = ASSOCF_INIT_IGNOREUNKNOWN: an extension nobody claims is "none".
+    let hr = unsafe {
+        AssocQueryStringW(
+            1024,
+            1, // ASSOCSTR_COMMAND
+            ext.as_ptr(),
+            verb.as_ptr(),
+            buf.as_mut_ptr(),
+            &mut len,
+        )
+    };
+    if hr != 0 || len == 0 {
+        return None;
+    }
+    let s = String::from_utf16_lossy(&buf[..(len as usize - 1).min(buf.len())]);
+    (!s.trim().is_empty()).then_some(s)
+}
+
+/// Start the program registered for `ext` with `target` in place of the file.
+#[cfg(windows)]
+fn launch_handler(ext: &str, target: &str) -> bool {
+    use std::os::windows::process::CommandExt;
+    let Some(cmd) = assoc_command(ext) else { return false };
+    let Some((exe, rest)) = split_command(&cmd, target) else { return false };
+    let low = exe.to_ascii_lowercase();
+    // Shell helpers cannot play an address; leave those to the later steps.
+    let helper = ["explorer.exe", "rundll32.exe", "openwith.exe", "dllhost.exe"].iter().any(|h| low.ends_with(h));
+    if !low.ends_with(".exe") || helper {
+        return false;
+    }
+    std::process::Command::new(&exe).raw_arg(rest).spawn().is_ok()
+}
+
+#[cfg(not(windows))]
+fn launch_handler(_: &str, _: &str) -> bool {
+    false
+}
+
+/// Split a registry "open" command into the program and its arguments, with
+/// the file placeholder (`%1`, `%L`, `%*`) replaced by the quoted address and
+/// other `%NAME%` words expanded from the environment.
+fn split_command(cmd: &str, url: &str) -> Option<(String, String)> {
+    let cmd = cmd.trim();
+    let (exe, rest) = if let Some(r) = cmd.strip_prefix('"') {
+        let end = r.find('"')?;
+        (r[..end].to_string(), r[end + 1..].to_string())
+    } else {
+        let i = cmd.to_ascii_lowercase().find(".exe")?;
+        (cmd[..i + 4].to_string(), cmd[i + 4..].to_string())
+    };
+    let quoted = format!("\"{url}\"");
+    let mut out = String::new();
+    let mut used = false;
+    let mut it = rest.chars().peekable();
+    while let Some(c) = it.next() {
+        if c != '%' {
+            out.push(c);
+            continue;
+        }
+        match it.peek().copied() {
+            Some('1' | 'l' | 'L' | '*') => {
+                it.next();
+                used = true;
+                // inside quotes already: the bare address
+                let inside = out.matches('"').count() % 2 == 1;
+                out.push_str(if inside { url } else { &quoted });
+            }
+            Some(d) if d.is_ascii_digit() => {
+                it.next();
+            }
+            _ => {
+                let name: String = it.by_ref().take_while(|&c| c != '%').collect();
+                out.push_str(&std::env::var(&name).unwrap_or_default());
+            }
+        }
+    }
+    if !used {
+        out.push(' ');
+        out.push_str(&quoted);
+    }
+    Some((expand_env(&exe), out.trim().to_string()))
+}
+
+fn expand_env(s: &str) -> String {
+    let mut out = String::new();
+    let mut parts = s.split('%');
+    out.push_str(parts.next().unwrap_or(""));
+    while let Some(name) = parts.next() {
+        match parts.next() {
+            Some(after) => {
+                out.push_str(&std::env::var(name).unwrap_or_default());
+                out.push_str(after);
+            }
+            None => {
+                out.push('%');
+                out.push_str(name);
+            }
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{media_mime, parse_range};
+    use super::{media_mime, parse_range, split_command};
+
+    #[test]
+    fn handler_command() {
+        let (exe, args) = split_command(r#""C:\Program Files\VLC\vlc.exe" --started-from-file "%1""#, "http://x/y").unwrap();
+        assert_eq!(exe, r"C:\Program Files\VLC\vlc.exe");
+        assert_eq!(args, r#"--started-from-file "http://x/y""#);
+        let (_, args) = split_command(r#""C:\p\mpv.exe""#, "http://x/y").unwrap();
+        assert_eq!(args, r#""http://x/y""#);
+        let (_, args) = split_command(r#""C:\p\a.exe" %L"#, "http://x/y").unwrap();
+        assert_eq!(args, r#""http://x/y""#);
+        assert!(split_command("notepad", "u").is_none());
+    }
 
     #[test]
     fn ranges() {

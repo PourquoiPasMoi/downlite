@@ -37,7 +37,7 @@ percent-encoding = "2"
 librqbit = { version = "9.1.0", default-features = false, features = ["default-tls"] }
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_System_IO", "Win32_System_Ioctl", "Win32_System_DataExchange"] }
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_System_IO", "Win32_System_Ioctl", "Win32_System_DataExchange", "Win32_UI_Shell"] }
 
 [profile.release]
 opt-level = "s"

@@ -83,6 +83,80 @@ async fn downloads_over_loopback() {
     let _ = std::fs::remove_dir_all(&base);
 }
 
+/// Only the picked files are downloaded, and a picked file can be read in order
+/// through the same reader the Play button serves over HTTP.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn picked_files_and_streaming() {
+    use tokio::io::AsyncReadExt;
+    let base = std::env::temp_dir().join(format!("downlite-pick-{}", std::process::id()));
+    let (seed_dir, leech_dir) = (base.join("seed").join("Pack"), base.join("leech"));
+    std::fs::create_dir_all(&seed_dir).unwrap();
+    std::fs::create_dir_all(&leech_dir).unwrap();
+    let a: Vec<u8> = (0..1_500_000u32).map(|i| (i.wrapping_mul(2654435761) >> 11) as u8).collect();
+    let b: Vec<u8> = (0..1_000_000u32).map(|i| (i.wrapping_mul(40503) >> 3) as u8).collect();
+    std::fs::write(seed_dir.join("a.bin"), &a).unwrap();
+    std::fs::write(seed_dir.join("b.bin"), &b).unwrap();
+    let made = create_torrent(
+        &seed_dir,
+        CreateTorrentOptions { name: Some("Pack"), trackers: vec![], piece_length: Some(256 * 1024) },
+        &BlockingSpawner::new(2),
+    )
+    .await
+    .unwrap();
+    let bytes = made.as_bytes().unwrap();
+
+    let seeder = Session::new_with_opts(base.join("seed"), opts(true)).await.unwrap();
+    let seeding = seeder
+        .add_torrent(
+            AddTorrent::from_bytes(bytes.clone()),
+            Some(AddTorrentOptions { overwrite: true, output_folder: Some(seed_dir.to_string_lossy().into()), ..Default::default() }),
+        )
+        .await
+        .unwrap()
+        .into_handle()
+        .unwrap();
+    let t0 = Instant::now();
+    while !seeding.stats().finished {
+        assert!(t0.elapsed() < Duration::from_secs(20), "seeder never verified its files");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let port = seeder.listen_addr().expect("seeder listens").port();
+
+    let leecher = Session::new_with_opts(leech_dir.clone(), opts(false)).await.unwrap();
+    let handle = leecher
+        .add_torrent(
+            AddTorrent::from_bytes(bytes),
+            Some(AddTorrentOptions {
+                overwrite: true,
+                only_files: Some(vec![1]), // b.bin only
+                output_folder: Some(leech_dir.to_string_lossy().into()),
+                initial_peers: Some(vec![(std::net::Ipv4Addr::LOCALHOST, port).into()]),
+                ..Default::default()
+            }),
+        )
+        .await
+        .unwrap()
+        .into_handle()
+        .unwrap();
+    // read b.bin in order while it downloads
+    let mut stream = handle.clone().stream(1).await.unwrap();
+    let mut got = Vec::new();
+    tokio::time::timeout(Duration::from_secs(60), stream.read_to_end(&mut got)).await.expect("stream stalled").unwrap();
+    assert!(got == b, "streamed file differs");
+    let t0 = Instant::now();
+    while !handle.stats().finished {
+        assert!(t0.elapsed() < Duration::from_secs(30), "selection never finished: {}", handle.stats());
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(handle.only_files(), Some(vec![1]));
+    // the skipped file holds nothing but the bytes that share a piece with b.bin
+    let skipped = std::fs::metadata(leech_dir.join("a.bin")).map(|m| m.len()).unwrap_or(0);
+    let on_disk = std::fs::read(leech_dir.join("a.bin")).unwrap_or_default();
+    assert!(on_disk.len() as u64 == skipped);
+    assert!(on_disk.iter().filter(|&&x| x != 0).count() < 262_144, "skipped file was downloaded");
+    let _ = std::fs::remove_dir_all(&base);
+}
+
 /// Manual helper: `SEED_DIR=... cargo test --test torrent seed_for_manual_testing -- --ignored --nocapture`
 /// seeds a generated file for a few minutes, found over local peer discovery.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

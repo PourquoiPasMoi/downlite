@@ -173,14 +173,15 @@ function statusParts(d) {
       return { dot: false, text: "Connecting", pct: "", bar: true };
     case "seeding": return { dot: true, text: "Seeding", pct: "", bar: false };
     case "queued": return { dot: false, text: "Queued", pct: d.downloaded ? pct : "", bar: true };
-    case "paused": return { dot: false, text: isPending(d) ? "Choose files" : "Stopped", pct: d.totalSize ? pct : "", bar: true };
+    case "paused": return { dot: false, text: isPending(d) ? "Choose files" : "Stopped", pct: d.totalSize && !isPending(d) ? pct : "", bar: !isPending(d) };
     case "completed": return { dot: true, text: "Complete", pct: "", bar: false };
     case "error": return { dot: true, text: "Failed", pct: "", bar: false };
     default: return { dot: false, text: d.status, pct: "", bar: false };
   }
 }
 function sizeText(d) {
-  if (d.totalSize == null) return fmtBytes(d.downloaded);
+  if (d.totalSize == null) return isPending(d) ? "" : fmtBytes(d.downloaded);
+  if (isPending(d)) return fmtBytes(d.totalSize); // waiting for the file pick
   return d.status === "completed" ? fmtBytes(d.totalSize) : fmtPair(d.downloaded, d.totalSize);
 }
 /** Gaps in the row bar where the file is split between connections. */
@@ -337,9 +338,9 @@ function renderDetails() {
   setTitle($("#d-name"), d.fileName);
   const label = {
     downloading: d.speed ? `${fmtBytes(d.speed)}/s${d.eta != null ? ` · ${fmtTime(d.eta)} left` : ""}` : "Downloading",
-    connecting: "Connecting",
+    connecting: isTorrent(d) ? (d.totalSize ? "Checking files" : "Getting file list") : "Connecting",
     queued: "Queued",
-    paused: "Stopped",
+    paused: isPending(d) ? "Waiting for you to choose files" : "Stopped",
     completed: "Complete",
     error: d.error ? `Failed: ${d.error}` : "Failed",
   }[d.status];
@@ -365,7 +366,8 @@ function renderDetails() {
   }
   $("#d-peers").classList.toggle("hidden", !torrent || isPending(d));
   const ready = torrent && !isPending(d);
-  $("#d-files").classList.toggle("hidden", !ready || !(d.filesTotal > 1));
+  const choosing = isPending(d) && d.status === "paused"; // file list known, nothing picked yet
+  $("#d-files").classList.toggle("hidden", !choosing && !(ready && d.filesTotal > 1));
   const playBtn = $("#d-play");
   playBtn.classList.toggle("hidden", !ready || d.playFile == null);
   playBtn.disabled = playing.has(d.id);
@@ -700,6 +702,8 @@ const Files = (() => {
   }
   self.choose = (id) => { if (dlg.open) queue.push(id); else open(id, "add"); };
   self.manage = (id) => open(id, "manage");
+  // the torrent was removed (or replaced) while its dialog was open
+  self.check = () => { if (dlg.open && self.id && !state.items.some((x) => x.id === self.id)) dlg.close(); };
 
   list.addEventListener("change", (e) => {
     const c = e.target.closest("input[type=checkbox]");
@@ -748,7 +752,10 @@ const Files = (() => {
   };
   return self;
 })();
-$("#d-files").onclick = () => { const d = selectedItem(); if (d) Files.manage(d.id); };
+$("#d-files").onclick = () => {
+  const d = selectedItem();
+  if (d) (isPending(d) ? Files.choose : Files.manage)(d.id);
+};
 listen("torrent:choose", async (e) => {
   await refresh(); // the new torrent has to be in the list before its dialog opens
   state.selected = e.payload.id;
@@ -1104,6 +1111,7 @@ async function refresh() {
   [state.http, state.torrents] = await Promise.all([api.list(), api.listTorrents()]);
   mergeItems();
   Flow.sample(state.items);
+  Files.check();
   render();
 }
 listen("downloads:update", (e) => {
@@ -1116,6 +1124,7 @@ listen("torrents:update", (e) => {
   state.torrents = e.payload;
   mergeItems();
   Flow.sample(state.items);
+  Files.check();
   render();
 });
 Flow.attach($("#flow-canvas"));
