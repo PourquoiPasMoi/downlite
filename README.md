@@ -33,9 +33,10 @@ The app is a single 9 MB executable that uses about 30 MB of memory. It draws it
 ### Torrents
 
 - Paste a magnet link in Add download, drop `.torrent` files on the window, pick one with the "Torrent file" button, or right-click a magnet link in the browser.
-- Torrents show up in the same list, under their own Torrents category. The file map shows each file of the torrent, and the details panel shows connected peers and upload.
+- Torrents show up in the same list, under their own Torrents category, with download and upload speed. The file map shows each file of the torrent, the flow chart shows download above and upload below, and the details panel lists the connected peers with their speeds. "Find more peers" asks the trackers, DHT and local network again.
 - Torrents are saved in `Downloads\Torrents`. A torrent with several files gets its own folder.
-- A finished torrent stops sharing by default. Turn on seeding in Settings, or resume a finished torrent to share it by hand.
+- A finished torrent stops by default. Press "Start seeding" to share it, or choose "Keep seeding" in Settings.
+- Magnet links and `.torrent` files open in DownLite (Settings → Torrents). If you picked another app for them in Windows before, the same page opens Windows' Default apps so you can switch.
 - Torrents survive restarts and continue where they stopped. The global speed limit applies to them too.
 - The torrent engine is [librqbit](https://github.com/ikatson/rqbit) (Apache-2.0). It only starts once you add a torrent.
 

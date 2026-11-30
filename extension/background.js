@@ -43,19 +43,40 @@ function baseName(path) {
   return (path || "").split(/[\/]/).pop();
 }
 
-// Let the app know the extension is installed (shown in its settings).
+// Let the app know the extension is installed (shown in its settings). The
+// app also says which extension version it carries: when it is newer, the
+// app has already written the new files to this folder, so reload once.
+const newer = (a, b) => {
+  const pa = String(a).split(".").map(Number), pb = String(b).split(".").map(Number);
+  for (let i = 0; i < 3; i++) if ((pa[i] || 0) !== (pb[i] || 0)) return (pa[i] || 0) > (pb[i] || 0);
+  return false;
+};
 async function hello() {
-  try { await fetch(`${APP}/ping`, { signal: AbortSignal.timeout(1500) }); } catch { /* app not running */ }
+  try {
+    const j = await (await fetch(`${APP}/ping`, { signal: AbortSignal.timeout(1500) })).json();
+    const mine = chrome.runtime.getManifest().version;
+    if (j.extension && newer(j.extension, mine)) {
+      const { reloadedFor } = await chrome.storage.local.get("reloadedFor");
+      if (reloadedFor !== j.extension) {
+        await chrome.storage.local.set({ reloadedFor: j.extension });
+        chrome.runtime.reload();
+      }
+    }
+  } catch { /* app not running */ }
 }
 chrome.runtime.onStartup.addListener(hello);
+hello(); // every time the service worker wakes up
 
 // Right-click menu on links and media.
 chrome.runtime.onInstalled.addListener(() => {
   hello();
-  chrome.contextMenus.create({
-    id: "downlite-link",
-    title: "Download with DownLite",
-    contexts: ["link", "video", "audio", "image"],
+  // drop menu items of older versions (they were still called "IDM Light")
+  chrome.contextMenus.removeAll(() => {
+    chrome.contextMenus.create({
+      id: "downlite-link",
+      title: "Download with DownLite",
+      contexts: ["link", "video", "audio", "image"],
+    });
   });
 });
 

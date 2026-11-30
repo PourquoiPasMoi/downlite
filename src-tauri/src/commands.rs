@@ -120,6 +120,26 @@ pub async fn add_torrent_file(hub: Hub<'_>, bytes: Vec<u8>, start: Option<bool>)
 }
 
 #[tauri::command]
+pub fn torrent_peers(hub: Hub<'_>, id: String) -> Result<Vec<crate::torrent::PeerRow>, String> {
+    hub.peers(&id)
+}
+
+#[tauri::command]
+pub async fn refresh_torrent_peers(hub: Hub<'_>, id: String) -> Result<(), String> {
+    hub.refresh_peers(&id).await
+}
+
+#[tauri::command]
+pub fn magnet_handler_status() -> crate::assoc::HandlerStatus {
+    crate::assoc::status()
+}
+
+#[tauri::command]
+pub fn open_default_apps() -> Result<(), String> {
+    crate::assoc::open_default_apps()
+}
+
+#[tauri::command]
 pub fn startup_sources() -> Vec<String> {
     crate::take_startup_sources()
 }
@@ -241,8 +261,14 @@ pub fn get_settings(mgr: Mgr<'_>) -> Settings {
 
 #[tauri::command]
 pub fn update_settings(app: AppHandle, mgr: Mgr<'_>, hub: Hub<'_>, settings: Settings) -> Result<Settings, String> {
+    let before = mgr.settings().handle_magnets;
     let saved = mgr.inner().update_settings(settings)?;
     hub.set_speed_limit(saved.speed_limit_kbps);
+    if saved.handle_magnets && !before {
+        crate::assoc::register()?;
+    } else if !saved.handle_magnets && before {
+        crate::assoc::unregister();
+    }
     crate::sync_autostart(&app, saved.start_with_windows);
     Ok(saved)
 }

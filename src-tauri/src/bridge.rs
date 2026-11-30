@@ -96,7 +96,11 @@ async fn handle(mut sock: TcpStream, app: AppHandle) -> std::io::Result<()> {
             if is_extension(&header("origin").unwrap_or_default()) {
                 crate::extension::mark_seen();
             }
-            let body = format!(r#"{{"app":"downlite","version":"{}"}}"#, env!("CARGO_PKG_VERSION"));
+            let body = format!(
+                r#"{{"app":"downlite","version":"{}","extension":"{}"}}"#,
+                env!("CARGO_PKG_VERSION"),
+                crate::extension::bundled_version()
+            );
             respond(&mut sock, 200, &body).await
         }
         ("POST", "/add") => {

@@ -63,6 +63,20 @@ pub fn info(app: &AppHandle) -> ExtensionInfo {
     }
 }
 
+pub fn bundled_version() -> String {
+    version_of(FILES[0].1).unwrap_or_default()
+}
+
+/// The extension was saved before and this app carries a newer one: write
+/// the new files. The extension notices on its next start and reloads.
+pub fn refresh_saved(app: &AppHandle) {
+    let dir = folder(app);
+    let saved = std::fs::read(dir.join("manifest.json")).ok().and_then(|b| version_of(&b));
+    if saved.is_some_and(|v| v != bundled_version()) {
+        let _ = save(app);
+    }
+}
+
 /// Write (or refresh) the extension files. Returns the folder.
 pub fn save(app: &AppHandle) -> Result<PathBuf, String> {
     let dir = folder(app);

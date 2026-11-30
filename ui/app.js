@@ -32,6 +32,10 @@ const api = {
   extSave: () => invoke("save_extension"),
   extOpenFolder: () => invoke("open_extension_folder"),
   openBrowserExt: (browser) => invoke("open_browser_extensions", { browser }),
+  torrentPeers: (id) => invoke("torrent_peers", { id }),
+  refreshPeers: (id) => invoke("refresh_torrent_peers", { id }),
+  magnetStatus: () => invoke("magnet_handler_status"),
+  openDefaultApps: () => invoke("open_default_apps"),
 };
 // Events: "downloads:update" and "torrents:update" (full lists) and
 // "external:add" (from the browser, the clipboard or a second launch).
@@ -171,7 +175,11 @@ function updateRow(tr, d) {
   const ticks = bar.querySelector(".ticks");
   const key = `${d.segments.length}:${d.totalSize}`;
   if (ticks.dataset.key !== key) { ticks.dataset.key = key; ticks.innerHTML = ticksHTML(d); }
-  tr.cells[3].textContent = d.speed ? `${fmtBytes(d.speed)}/s` : "";
+  if (isTorrent(d) && (d.speed || d.uploadSpeed)) {
+    tr.cells[3].innerHTML = `<span class="sp2"><span>↓ ${d.speed ? `${fmtBytes(d.speed)}/s` : "0"}</span><span class="up">↑ ${d.uploadSpeed ? `${fmtBytes(d.uploadSpeed)}/s` : "0"}</span></span>`;
+  } else {
+    tr.cells[3].textContent = d.speed ? `${fmtBytes(d.speed)}/s` : "";
+  }
   tr.cells[4].textContent = fmtTime(d.eta);
   tr.cells[5].textContent = fmtDate(d.createdAt);
 }
@@ -232,9 +240,21 @@ function renderDetails() {
   $("#d-path").title = path;
   $("#d-resume-label").textContent = torrent ? "Peers" : "Resume";
   $("#d-resume").textContent = torrent
-    ? `${d.connections} connected · ${d.peersSeen} found`
+    ? `${d.connections} connected · ${d.seeds} seeds · ${d.peersSeen} found`
     : d.resumable ? "Supported" : "Not supported, one connection, restarts from zero";
-  if (torrent) $("#d-upload").textContent = `${fmtBytes(d.uploadSpeed)}/s · ${fmtBytes(d.uploaded)} sent`;
+  if (torrent) {
+    $("#d-speeds").textContent = `↓ ${fmtBytes(d.speed)}/s   ↑ ${fmtBytes(d.uploadSpeed)}/s`;
+    $("#d-upload").textContent = `${fmtBytes(d.uploaded)} uploaded`;
+  }
+  $("#d-peers").classList.toggle("hidden", !torrent || isPending(d));
+  const seedBtn = $("#d-seed");
+  const canSeed = torrent && d.status === "completed";
+  seedBtn.classList.toggle("hidden", !canSeed);
+  if (canSeed) seedBtn.querySelector("span").textContent = d.seeding ? "Stop seeding" : "Start seeding";
+  $("#flow-legend").innerHTML = torrent
+    ? `<i class="sw sw-total"></i>download <i class="sw sw-up"></i>upload`
+    : `<i class="sw sw-total"></i>total <i class="sw sw-conn"></i>each connection`;
+  if (torrent && Peers.id !== d.id) Peers.select(d);
   $("#d-open").disabled = d.status !== "completed";
   $("#d-url-btn").classList.toggle("hidden", torrent);
   $("#d-url-btn").disabled = isActive(d) || d.status === "completed";
@@ -249,7 +269,7 @@ function renderDetails() {
   $("#d-total").textContent = total ? fmtBytes(total) : "";
 
   $(".filemap").classList.toggle("hidden", !total || d.segments.length === 0);
-  Flow.select(d.id, isActive(d));
+  Flow.select(d.id, isActive(d) || !!d.seeding);
   $("#flow-pct").textContent = total ? `${percent(d).toFixed(1)}%` : "";
 
   // File map: one block per segment, filled from its start; the bright line
@@ -392,6 +412,56 @@ $("#btn-delete-done").onclick = async () => {
 $("#d-open").onclick = () => selectedItem() && actions.open(selectedItem());
 $("#d-folder").onclick = () => selectedItem() && actions.folder(selectedItem());
 $("#d-url-btn").onclick = () => selectedItem() && openUrlDialog(selectedItem());
+$("#d-seed").onclick = () => {
+  const d = selectedItem();
+  if (d) (d.seeding ? actions.stop(d) : actions.resume(d));
+};
+
+// ---------- torrent peers (details panel) ----------
+const Peers = (() => {
+  const self = { id: null };
+  let busy = false;
+  function rowsHTML(list) {
+    return list.map((p) => `<tr title="Received ${fmtBytes(p.downloaded)} · sent ${fmtBytes(p.uploaded)}">
+      <td title="${esc(p.addr)}">${esc(p.addr)}<span class="kind">${esc(p.kind)}</span></td>
+      <td class="p-client" title="${esc(p.client)}">${esc(p.client || "Unknown")}</td>
+      <td class="num">${p.downSpeed ? `${fmtBytes(p.downSpeed)}/s` : ""}</td>
+      <td class="num up">${p.upSpeed ? `${fmtBytes(p.upSpeed)}/s` : ""}</td>
+    </tr>`).join("");
+  }
+  async function poll() {
+    const d = selectedItem();
+    if (busy || !d || !isTorrent(d) || isPending(d) || $("#details").classList.contains("hidden")) return;
+    const live = ["downloading", "connecting"].includes(d.status) || d.seeding;
+    $("#d-refresh-peers").disabled = !live;
+    if (!live) {
+      $("#d-peer-rows").innerHTML = "";
+      $("#d-peer-count").textContent = "";
+      $("#d-peer-empty").textContent = d.status === "completed" ? "Finished. Press Start seeding to share it with others" : "Resume the torrent to connect to peers";
+      return;
+    }
+    busy = true;
+    try {
+      const list = await api.torrentPeers(d.id);
+      if (selectedItem()?.id !== d.id) return;
+      $("#d-peer-rows").innerHTML = rowsHTML(list);
+      $("#d-peer-count").textContent = `${list.length} connected · ${d.seeds} seeds`;
+      $("#d-peer-empty").textContent = list.length ? "" : "Looking for peers";
+    } catch { /* torrent removed meanwhile */ } finally { busy = false; }
+  }
+  self.select = (d) => { self.id = d.id; $("#d-peer-rows").innerHTML = ""; poll(); };
+  setInterval(poll, 1000);
+  $("#d-refresh-peers").onclick = async () => {
+    const d = selectedItem();
+    if (!d) return;
+    const b = $("#d-refresh-peers");
+    b.disabled = true;
+    const ok = await guard(api.refreshPeers(d.id));
+    if (ok !== undefined) toast("Looking for peers again on trackers, DHT and the local network");
+    setTimeout(() => (b.disabled = false), 3000);
+  };
+  return self;
+})();
 
 // ---------- add dialog ----------
 const dlgAdd = $("#dlg-add");
@@ -649,7 +719,9 @@ $("#btn-settings").onclick = async () => {
   $("#s-confirm").checked = s.confirmBrowserDownloads;
   $("#s-autostart").checked = s.startWithWindows;
   $("#s-clip").checked = s.monitorClipboard;
-  $("#s-seed").checked = s.seedTorrents;
+  $("#s-seed").value = s.seedTorrents ? "seed" : "stop";
+  $("#s-magnets").checked = s.handleMagnets;
+  renderMagnetState();
   $("#s-tdir").textContent = s.categorize ? `${s.downloadDir}\\Torrents` : s.downloadDir;
   $("#s-error").classList.add("hidden");
   showSection(openSection);
@@ -663,6 +735,20 @@ function showSection(name) {
   if (name === "extension") Ext.show();
 }
 $$("#set-nav a").forEach((a) => (a.onclick = () => showSection(a.dataset.sec)));
+async function renderMagnetState() {
+  const st = await guard(api.magnetStatus());
+  if (!st) return;
+  const other = st.otherMagnetApp || st.otherTorrentApp;
+  let text;
+  if (!$("#s-magnets").checked) text = "Magnet links open in whatever app Windows uses for them";
+  else if (other) text = `Windows still sends them to another app you picked before (${other}). Open Windows default apps, find DownLite and choose it for MAGNET and .torrent`;
+  else if (st.registered) text = "Clicking a magnet link in the browser opens it in DownLite. The browser may ask once whether to open DownLite";
+  else text = "Press Save to make DownLite open magnet links";
+  $("#s-magnet-state").textContent = text;
+  $("#s-default-apps").classList.toggle("hidden", !other || !$("#s-magnets").checked);
+}
+$("#s-magnets").onchange = renderMagnetState;
+$("#s-default-apps").onclick = () => guard(api.openDefaultApps());
 $("#s-cancel").onclick = () => dlgSet.close();
 $("#s-quit").onclick = () => api.quit();
 $("#s-save").onclick = async () => {
@@ -679,7 +765,8 @@ $("#s-save").onclick = async () => {
       confirmBrowserDownloads: $("#s-confirm").checked,
       startWithWindows: $("#s-autostart").checked,
       monitorClipboard: $("#s-clip").checked,
-      seedTorrents: $("#s-seed").checked,
+      seedTorrents: $("#s-seed").value === "seed",
+      handleMagnets: $("#s-magnets").checked,
     });
     dlgSet.close();
     toast("Settings saved");

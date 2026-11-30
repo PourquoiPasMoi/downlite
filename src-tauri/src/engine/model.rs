@@ -137,6 +137,8 @@ pub struct Settings {
     pub start_with_windows: bool,
     /// Keep sharing finished torrents with other people (seeding).
     pub seed_torrents: bool,
+    /// Open magnet links and .torrent files with DownLite.
+    pub handle_magnets: bool,
     pub schedule: Schedule,
 }
 
@@ -181,6 +183,7 @@ impl Default for Settings {
             monitor_clipboard: true,
             start_with_windows: false,
             seed_torrents: false,
+            handle_magnets: true,
             schedule: Schedule::default(),
         }
     }

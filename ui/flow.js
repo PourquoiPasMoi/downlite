@@ -2,8 +2,10 @@
 //
 // Above the axis: speed over the last minute as stacked connection lines, so
 // the outer amber line is the total and each band is one connection. Below,
-// the same flow reflected in grey. The chart scrolls continuously between
-// updates and its scale eases, so the lines move with the transfer.
+// the same flow reflected in grey, or for torrents the upload speed. The
+// chart scrolls continuously and its scale eases, so the lines move with the
+// transfer. When a download stops its line drops to zero and keeps sliding
+// out to the left at the same smooth pace.
 
 const Flow = (() => {
   const WINDOW_MS = 60_000;
@@ -16,15 +18,26 @@ const Flow = (() => {
   let ctx = null;
   let selected = null;
   let scaleMax = 1;      // eased top scale in bytes/s
+  let upMax = 1;         // eased scale of the upload half (torrents)
   let running = false;
 
   function sample(items) {
     const now = performance.now();
     for (const d of items) {
-      const active = d.status === "downloading" || d.status === "connecting";
+      const active = d.status === "downloading" || d.status === "connecting" || !!d.seeding;
       let h = history.get(d.id);
       if (!active) {
-        if (h) h.last.clear(); // the next run starts fresh deltas
+        if (h) {
+          h.last.clear(); // the next run starts fresh deltas
+          // one zero sample, so the line falls to the axis instead of
+          // carrying the last speed on to "now"
+          const last = h.samples.at(-1);
+          if (last && (last.total > 0 || last.up > 0)) {
+            const segs = new Map([...last.segs].map(([k, v]) => [k, { ...v, speed: 0 }]));
+            h.samples.push({ t: now, total: 0, up: last.up == null ? null : 0, pct: last.pct, segs });
+            if (h.samples.length > KEEP) h.samples.shift();
+          }
+        }
         continue;
       }
       if (!h) history.set(d.id, (h = { samples: [], last: new Map(), ema: new Map() }));
@@ -41,7 +54,7 @@ const Flow = (() => {
         segs.set(s.start, { speed: smooth, pct: len > 0 ? s.downloaded / len : 1, done: s.downloaded >= len });
       }
       const pct = d.totalSize ? d.downloaded / d.totalSize : 0;
-      h.samples.push({ t: now, total: d.speed, pct, segs });
+      h.samples.push({ t: now, total: d.speed, up: d.kind === "torrent" ? d.uploadSpeed || 0 : null, pct, segs });
       if (h.samples.length > KEEP) h.samples.shift();
     }
     // forget downloads that were removed
@@ -65,22 +78,27 @@ const Flow = (() => {
     draw();
   }
 
+  /** Something of the selected download is still on screen. */
+  function visible() {
+    const last = history.get(selected)?.samples.at(-1);
+    return !!last && performance.now() - last.t < WINDOW_MS + 3000;
+  }
+
   function select(id, isActive) {
-    if (id !== selected) scaleMax = 1;
+    if (id !== selected) { scaleMax = 1; upMax = 1; }
     selected = id;
-    if (isActive && !running) {
+    if ((isActive || visible()) && !running) {
       running = true;
       requestAnimationFrame(loop);
     }
-    if (!isActive) draw();
+    if (!running) draw();
   }
 
+  // Animate every frame while anything is on screen, also after the download
+  // stopped, so the lines keep gliding instead of jumping once a second.
   function loop() {
     draw();
-    const h = history.get(selected);
-    const last = h?.samples.at(-1);
-    // keep animating while samples are fresh; settle when the download stops
-    if (last && performance.now() - last.t < 1500) requestAnimationFrame(loop);
+    if (visible()) requestAnimationFrame(loop);
     else { running = false; draw(); }
   }
 
@@ -189,11 +207,17 @@ const Flow = (() => {
       ctx.fillStyle = muted;
       ctx.fillText(v === 0 ? "0" : `${fmtRate(v)}/s`, left - 8, y);
     }
-    for (let v = step; v <= scaleMax * 1.001; v += step) {
-      const y = yMirror + (v / scaleMax) * downH;
+    const hasUp = samples.some((s) => s.up != null);
+    const upPeak = Math.max(1, ...samples.map((s) => s.up || 0)) * 1.12;
+    upMax += (upPeak - upMax) * Math.min(1, dt * (upPeak > upMax ? 6 : 1.2));
+    if (upMax < upPeak / 1.12) upMax = upPeak / 1.12;
+    const lowMax = hasUp ? upMax : scaleMax;
+    const lowStep = hasUp ? niceStep(upMax) : step;
+    for (let v = lowStep; v <= lowMax * 1.001; v += lowStep) {
+      const y = yMirror + (v / lowMax) * downH;
       hline(y);
       ctx.fillStyle = muted;
-      ctx.fillText(fmtRate(v), left - 8, y);
+      ctx.fillText(hasUp ? `${fmtRate(v)}/s` : fmtRate(v), left - 8, y);
     }
     hline(yMirror);
     ctx.fillStyle = muted;
@@ -231,8 +255,16 @@ const Flow = (() => {
     const live = now - samples.at(-1).t < 1500;
     const n = keys.length;
 
-    // reflection below, in grey
-    for (let k = 0; k < n; k++) stroke(series(k, yMirror, downH, -1), ghost, 1, false);
+    if (hasUp) {
+      // torrents: upload speed below the axis, in blue
+      const pts = [[xOf(samples[0].t - 2500), yMirror]];
+      samples.forEach((s) => pts.push([xOf(s.t), yMirror + ((s.up || 0) / lowMax) * downH]));
+      pts.push([xOf(now), pts.at(-1)[1]]);
+      stroke(pts, "#5aa9e6", 1.5, true);
+    } else {
+      // reflection below, in grey
+      for (let k = 0; k < n; k++) stroke(series(k, yMirror, downH, -1), ghost, 1, false);
+    }
 
     // soft fill under the total
     if (n) {

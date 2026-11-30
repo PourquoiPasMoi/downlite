@@ -9,7 +9,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use librqbit::{
     AddTorrent, AddTorrentOptions, AddTorrentResponse, ListenerMode, ListenerOptions, ManagedTorrent,
@@ -83,7 +83,22 @@ pub struct TorrentView {
     pub upload_speed: u64,
     pub uploaded: u64,
     pub peers_seen: u32,
+    /// Connected peers that already have the whole torrent.
+    pub seeds: u32,
     pub seeding: bool,
+}
+
+/// One connected peer, for the peer list in the details panel.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PeerRow {
+    pub addr: String,
+    pub client: String,
+    pub kind: String,
+    pub down_speed: u64,
+    pub up_speed: u64,
+    pub downloaded: u64,
+    pub uploaded: u64,
 }
 
 pub struct TorrentHub {
@@ -92,6 +107,8 @@ pub struct TorrentHub {
     session: OnceCell<Arc<Session>>,
     meta: Mutex<HashMap<String, Meta>>,
     pending: Mutex<HashMap<String, Pending>>,
+    /// Last byte counters per "hash addr", to turn them into speeds.
+    peer_counters: Mutex<HashMap<String, (u64, u64, Instant, u64, u64)>>,
 }
 
 impl TorrentHub {
@@ -104,6 +121,7 @@ impl TorrentHub {
             session: OnceCell::new(),
             meta: Mutex::new(meta),
             pending: Mutex::new(HashMap::new()),
+            peer_counters: Mutex::new(HashMap::new()),
         });
         // Torrents from the last run: bring the session back up to restore them.
         if !hub.meta.lock().unwrap().is_empty() {
@@ -134,28 +152,58 @@ impl TorrentHub {
             .get_or_try_init(|| async {
                 let out = self.save_dir();
                 let _ = std::fs::create_dir_all(&out);
-                let opts = SessionOptions {
-                    fastresume: true,
-                    persistence: Some(SessionPersistenceConfig::Json {
-                        folder: Some(self.data_dir.join("torrent-session")),
-                    }),
-                    listen: Some(ListenerOptions {
-                        mode: ListenerMode::TcpOnly,
-                        listen_addr: (std::net::Ipv6Addr::UNSPECIFIED, 0).into(),
-                        enable_upnp_port_forwarding: true,
+                // DHT state lives in our own folder (librqbit's default is a
+                // shared rqbit folder, whose saved port another copy or another
+                // rqbit app may already hold). If the port is taken anyway,
+                // retry on a random port, and as a last resort without DHT:
+                // trackers and local discovery still find peers.
+                let dht_file = self.data_dir.join("torrent-session").join("dht.json");
+                let attempts = [
+                    Some(librqbit::DhtSessionConfig {
+                        persistence: Some(librqbit::dht::DhtPersistenceConfig {
+                            config_filename: Some(dht_file),
+                            ..Default::default()
+                        }),
                         ..Default::default()
                     }),
-                    client_name_and_version: Some(format!("DownLite {}", crate::updater::VERSION)),
-                    ..Default::default()
-                };
-                let session = Session::new_with_opts(out, opts)
-                    .await
-                    .map_err(|e| format!("Could not start the torrent engine: {e:#}"))?;
+                    Some(librqbit::DhtSessionConfig { persistence: None, ..Default::default() }),
+                    None,
+                ];
+                let mut last_err = String::new();
+                let mut started = None;
+                for dht in attempts {
+                    match Session::new_with_opts(out.clone(), self.session_options(dht)).await {
+                        Ok(s) => {
+                            started = Some(s);
+                            break;
+                        }
+                        Err(e) => last_err = format!("{e:#}"),
+                    }
+                }
+                let session = started.ok_or_else(|| format!("Could not start the torrent engine: {last_err}"))?;
                 apply_limit(&session, self.settings().speed_limit_kbps);
                 Ok::<_, String>(session)
             })
             .await
             .cloned()
+    }
+
+    fn session_options(&self, dht: Option<librqbit::DhtSessionConfig>) -> SessionOptions {
+        SessionOptions {
+            dht,
+            fastresume: true,
+            persistence: Some(SessionPersistenceConfig::Json {
+                folder: Some(self.data_dir.join("torrent-session")),
+            }),
+            listen: Some(ListenerOptions {
+                mode: ListenerMode::TcpOnly,
+                listen_addr: (std::net::Ipv6Addr::UNSPECIFIED, 0).into(),
+                enable_upnp_port_forwarding: true,
+                ..Default::default()
+            }),
+            client_name_and_version: Some(format!("DownLite {}", crate::updater::VERSION)),
+            ..Default::default()
+        }
     }
 
     fn save_meta(&self) {
@@ -402,6 +450,71 @@ impl TorrentHub {
         Ok((target, folder, finished))
     }
 
+    /// Connected peers with their current speeds (live torrents only).
+    pub fn peers(&self, id: &str) -> Result<Vec<PeerRow>, String> {
+        if id.starts_with(PENDING_PREFIX) {
+            return Ok(Vec::new());
+        }
+        let s = self.session.get().ok_or("The torrent engine is not running")?;
+        let t = self.handle(s, id)?;
+        let hash = t.info_hash().as_string();
+        let Some(live) = t.live() else { return Ok(Vec::new()) };
+        let snap = live.per_peer_stats_snapshot(Default::default());
+        let now = Instant::now();
+        let mut prev = self.peer_counters.lock().unwrap();
+        let mut rows: Vec<PeerRow> = snap
+            .peers
+            .into_iter()
+            .map(|(addr, p)| {
+                let (down, up) = (p.counters.fetched_bytes, p.counters.uploaded_bytes);
+                let key = format!("{hash} {addr}");
+                // Speeds are smoothed over the last couple of polls.
+                let (down_speed, up_speed) = match prev.get(&key) {
+                    Some(&(d0, u0, t0, ds, us)) => {
+                        let secs = now.duration_since(t0).as_secs_f64().max(0.2);
+                        let d = (down.saturating_sub(d0) as f64 / secs) as u64;
+                        let u = (up.saturating_sub(u0) as f64 / secs) as u64;
+                        ((d + ds) / 2, (u + us) / 2)
+                    }
+                    None => (0, 0),
+                };
+                prev.insert(key, (down, up, now, down_speed, up_speed));
+                let kind = serde_json::to_value(p.conn_kind)
+                    .ok()
+                    .and_then(|v| v.as_str().map(str::to_uppercase))
+                    .unwrap_or_default();
+                PeerRow {
+                    addr,
+                    client: p.client_name.unwrap_or_default(),
+                    kind,
+                    down_speed,
+                    up_speed,
+                    downloaded: down,
+                    uploaded: up,
+                }
+            })
+            .collect();
+        // forget peers of this torrent that went away
+        let alive: std::collections::HashSet<String> = rows.iter().map(|r| format!("{hash} {}", r.addr)).collect();
+        prev.retain(|k, _| !k.starts_with(&hash) || alive.contains(k));
+        rows.sort_by(|a, b| (b.down_speed + b.up_speed).cmp(&(a.down_speed + a.up_speed)).then(b.downloaded.cmp(&a.downloaded)));
+        Ok(rows)
+    }
+
+    /// Drop every connection and ask the trackers, DHT and local network for
+    /// peers again (a stop and start under the hood).
+    pub async fn refresh_peers(&self, id: &str) -> Result<(), String> {
+        let s = self.session().await?;
+        let t = self.handle(&s, id)?;
+        if t.is_paused() {
+            return Err("Start the torrent first".into());
+        }
+        s.pause(&t).await.map_err(|e| format!("{e:#}"))?;
+        s.unpause(&t).await.map_err(|e| format!("{e:#}"))?;
+        self.emit();
+        Ok(())
+    }
+
     pub fn set_speed_limit(&self, kbps: u64) {
         if let Some(s) = self.session.get() {
             apply_limit(s, kbps);
@@ -448,6 +561,7 @@ impl TorrentHub {
                 upload_speed: 0,
                 uploaded: 0,
                 peers_seen: 0,
+                seeds: 0,
                 seeding: false,
             });
         }
@@ -511,6 +625,7 @@ impl TorrentHub {
             upload_speed: if !paused { live.map(|l| l.upload_speed.as_bytes()).unwrap_or(0) } else { 0 },
             uploaded: st.uploaded_bytes,
             peers_seen: live.map(|l| l.snapshot.peer_stats.seen).unwrap_or(0),
+            seeds: live.map(|l| l.snapshot.peer_stats.live_seeders).unwrap_or(0),
             seeding: st.finished && !paused,
         }
     }

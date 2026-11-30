@@ -1,3 +1,4 @@
+mod assoc;
 mod bridge;
 mod clipboard;
 mod commands;
@@ -295,6 +296,18 @@ pub fn run() {
 
             let settings = app.state::<Arc<DownloadManager>>().settings();
             sync_autostart(app.handle(), settings.start_with_windows);
+            // Keep the magnet / .torrent handlers pointing at this exe, and
+            // refresh a saved browser extension that is older than this app.
+            let handle_magnets = settings.handle_magnets && app.config().identifier == "com.downlite.app";
+            let handle = app.handle().clone();
+            std::thread::spawn(move || {
+                if handle_magnets {
+                    if let Err(e) = assoc::register() {
+                        eprintln!("magnet handler: {e}");
+                    }
+                }
+                extension::refresh_saved(&handle);
+            });
             // Started by Windows at sign-in: stay in the tray.
             let minimized = std::env::args().any(|a| a == "--minimized");
             if !minimized {
@@ -344,6 +357,10 @@ pub fn run() {
             commands::save_extension,
             commands::open_extension_folder,
             commands::open_browser_extensions,
+            commands::torrent_peers,
+            commands::refresh_torrent_peers,
+            commands::magnet_handler_status,
+            commands::open_default_apps,
         ])
         .build(tauri::generate_context!())
         .expect("error while building DownLite");

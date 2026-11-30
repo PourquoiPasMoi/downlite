@@ -695,3 +695,33 @@ dialog.settings form {
 #add-info.torrent label { display: none; }
 #dlg-add { width: min(680px, 94vw); }
 .actions { flex-wrap: wrap; }
+
+/* ---------- torrent details: speeds and peers ---------- */
+.details-body > .left { display: flex; flex-direction: column; gap: 16px; min-height: 0; min-width: 0; }
+.peers { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.peers .filemap-head { align-items: center; margin-bottom: 4px; }
+.small-btn { height: 26px; padding: 0 8px; font-size: 12px; gap: 6px; }
+.small-btn .i { width: 14px; height: 14px; }
+.peer-table { flex: 1; min-height: 0; overflow: auto; border: 1px solid var(--line); border-radius: 8px; }
+.peer-table table { min-width: 0; }
+.peer-table thead th { height: 28px; padding: 0 8px; background: var(--card); font-size: 11px; }
+.peer-table td {
+  height: 26px; padding: 0 8px; border-bottom: 1px solid var(--line);
+  font: 400 12px/1 var(--mono); font-variant-numeric: tabular-nums; color: var(--text-2);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.peer-table tr:last-child td { border-bottom: 0; }
+.peer-table .p-addr { width: 42%; }
+.peer-table .p-client { width: auto; }
+.peer-table th.num { width: 96px; }
+.peer-table td.p-client { font-family: var(--font); }
+.peer-table td.up { color: var(--accent-ink); }
+.peer-empty { margin: 0; padding: 10px; }
+.peer-empty:empty { display: none; }
+.kind { font-size: 10px; color: var(--muted); margin-left: 6px; }
+/* list: torrents show download over upload */
+.sp2 { display: flex; flex-direction: column; align-items: flex-end; gap: 2px; line-height: 14px; }
+.sp2 .up { color: var(--accent-ink); font-size: 11px; }
+.handler { margin-top: 20px; padding-top: 16px; border-top: 1px solid var(--line); }
+.handler p { margin: 0 0 8px; }
+.sw-up { background: #5aa9e6; }
