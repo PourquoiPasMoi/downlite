@@ -1,8 +1,8 @@
 <p align="center">
-  <img src="src-tauri/icons/128x128.png" width="72" alt="IDM Light icon" />
+  <img src="src-tauri/icons/128x128.png" width="72" alt="DownLite icon" />
 </p>
 
-<h1 align="center">IDM Light</h1>
+<h1 align="center">DownLite</h1>
 
 <p align="center">
   A small, fast download manager for Windows, written in Rust with Tauri.<br />
@@ -10,12 +10,12 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/PourquoiPasMoi/idm-light/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/PourquoiPasMoi/idm-light?color=e5a13a&label=release" /></a>
+  <a href="https://github.com/PourquoiPasMoi/downlite/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/PourquoiPasMoi/downlite?color=e5a13a&label=release" /></a>
   <img alt="Windows 10 and 11" src="https://img.shields.io/badge/Windows-10%20%7C%2011-2b2b2e" />
   <img alt="Size" src="https://img.shields.io/badge/exe-about%204%20MB-2b2b2e" />
 </p>
 
-![IDM Light main window in dark mode, with two downloads running and the flow chart open](docs/screenshots/main-dark.png)
+![DownLite main window in dark mode, with two downloads running and the flow chart open](docs/screenshots/main-dark.png)
 
 The app is a single 4 MB executable that uses about 30 MB of memory. It draws its window with the WebView2 runtime that ships with Windows, so there is no bundled browser.
 
@@ -69,10 +69,12 @@ The app checks the latest release on this repository a few seconds after it star
 
 ## Install
 
-1. Download `IDM-Light.exe` from the [latest release](https://github.com/PourquoiPasMoi/idm-light/releases/latest).
-2. Put it in a folder you keep, for example `C:\Apps\IDM Light\`, and run it.
+1. Download `DownLite.exe` from the [latest release](https://github.com/PourquoiPasMoi/downlite/releases/latest).
+2. Put it in a folder you keep, for example `C:\Apps\DownLite\`, and run it.
 
-There is no installer. Settings and the download list are stored in `%APPDATA%\com.idmlight.app`. Windows SmartScreen may warn the first time because the exe is not code signed; choose "More info" and "Run anyway".
+Upgrading from IDM Light 1.0.x: the app updates itself, and the first start as DownLite copies your settings and download list over.
+
+There is no installer. Settings and the download list are stored in `%APPDATA%\com.downlite.app`. Windows SmartScreen may warn the first time because the exe is not code signed; choose "More info" and "Run anyway".
 
 ### Browser extension
 
@@ -97,8 +99,8 @@ The extension talks to the app on `127.0.0.1:47321`. That endpoint only accepts 
 You need Rust (stable), Node.js 20 or newer, and the Visual Studio C++ build tools.
 
 ```bash
-git clone https://github.com/PourquoiPasMoi/idm-light.git
-cd idm-light
+git clone https://github.com/PourquoiPasMoi/downlite.git
+cd downlite
 npm install
 npm run dev          # run with live reload
 npm run tauri build -- --no-bundle   # release exe in src-tauri/target/release
@@ -128,10 +130,6 @@ The window talks to the engine only through the commands in `src-tauri/src/comma
 
 1. Change the version in `src-tauri/Cargo.toml`, `src-tauri/tauri.conf.json` and `package.json`.
 2. Build with `npm run tauri build -- --no-bundle`.
-3. Create a GitHub release with the tag `vX.Y.Z` and attach the exe as `IDM-Light.exe`.
+3. Create a GitHub release with the tag `vX.Y.Z` and attach the exe as `DownLite.exe`.
 
 Installed copies find the release on their next check.
-
-## Disclaimer
-
-IDM Light is an independent project. It is not affiliated with, endorsed by or connected to Tonec Inc. or Internet Download Manager.

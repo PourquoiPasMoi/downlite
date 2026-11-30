@@ -13,11 +13,11 @@ el("skipExt").onchange = () => chrome.storage.local.set({ skipExt: el("skipExt")
 fetch("http://127.0.0.1:47321/ping", { signal: AbortSignal.timeout(1500) })
   .then((r) => r.json())
   .then((j) => {
-    el("status").textContent = `Connected to IDM Light ${j.version}`;
+    el("status").textContent = `Connected to DownLite ${j.version}`;
     el("status").className = "status on";
     chrome.action.setBadgeText({ text: "" });
   })
   .catch(() => {
-    el("status").textContent = "IDM Light is not running";
+    el("status").textContent = "DownLite is not running";
     el("status").className = "status off";
   });

@@ -5,8 +5,8 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use idm_light_lib::engine::model::{DownloadView, Status};
-use idm_light_lib::engine::DownloadManager;
+use downlite_lib::engine::model::{DownloadView, Status};
+use downlite_lib::engine::DownloadManager;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
@@ -70,7 +70,7 @@ async fn serve_opts(data: Arc<Vec<u8>>, ranges: bool, bytes_per_sec: usize, slow
 }
 
 fn temp_dir(tag: &str) -> PathBuf {
-    let d = std::env::temp_dir().join(format!("idml-test-{tag}-{}", std::process::id()));
+    let d = std::env::temp_dir().join(format!("downlite-test-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&d);
     std::fs::create_dir_all(&d).unwrap();
     d

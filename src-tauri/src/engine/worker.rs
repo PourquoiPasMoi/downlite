@@ -1,7 +1,7 @@
 //! The download engine: dynamic segmentation over parallel HTTP range
 //! requests. When a connection finishes its segment it takes the largest
 //! remaining piece of another segment and splits it in half, so every
-//! connection stays busy until the end (the technique IDM is known for).
+//! connection stays busy until the end (dynamic segmentation).
 
 use std::io::SeekFrom;
 use std::path::PathBuf;

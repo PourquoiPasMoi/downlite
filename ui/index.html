@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>IDM Light</title>
+  <title>DownLite</title>
   <link rel="stylesheet" href="styles.css" />
 </head>
 <body class="booting">
@@ -18,7 +18,7 @@
       <div class="splash-lanes">
         <i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i>
       </div>
-      <div class="splash-word">IDM Light</div>
+      <div class="splash-word">DownLite</div>
     </div>
   </div>
   <!-- Line icons (lucide, ISC license), 24px grid, drawn at 16px with a 1.5 stroke -->
@@ -57,7 +57,7 @@
   <header class="toolbar" data-tauri-drag-region>
     <div class="brand" data-tauri-drag-region>
       <span class="brand-mark" data-tauri-drag-region><svg class="i"><use href="#i-mark"/></svg></span>
-      <span class="brand-name" data-tauri-drag-region>IDM Light</span>
+      <span class="brand-name" data-tauri-drag-region>DownLite</span>
     </div>
     <span class="sep"></span>
     <button id="btn-add" class="btn primary" title="Add download (Ctrl+N)">
@@ -254,12 +254,12 @@
       <label>When they are done
         <select id="sc-action">
           <option value="none">Do nothing</option>
-          <option value="exit">Exit IDM Light</option>
+          <option value="exit">Exit DownLite</option>
           <option value="sleep">Put the computer to sleep</option>
           <option value="shutdown">Shut down the computer, after a 60 s warning</option>
         </select>
       </label>
-      <p class="muted small">IDM Light has to be running, in the window or the tray</p>
+      <p class="muted small">DownLite has to be running, in the window or the tray</p>
       <div id="sc-error" class="error hidden"></div>
       <div class="actions">
         <span class="grow"></span>
@@ -312,17 +312,17 @@
           <li>Turn on Developer mode</li>
           <li>Click Load unpacked and choose the <span class="mono">extension</span> folder of this project</li>
         </ol>
-        <p class="muted">Downloads started in the browser then come here. When IDM Light is closed, the browser downloads them itself.</p>
+        <p class="muted">Downloads started in the browser then come here. When DownLite is closed, the browser downloads them itself.</p>
       </details>
       <div class="version-row">
-        <span>IDM Light <span class="mono" id="s-version"></span></span>
+        <span>DownLite <span class="mono" id="s-version"></span></span>
         <span class="muted" id="s-update-state"></span>
         <span class="grow"></span>
         <button type="button" id="s-check" class="btn">Check for updates</button>
       </div>
       <div id="s-error" class="error hidden"></div>
       <div class="actions">
-        <button type="button" id="s-quit" class="btn ghost" title="Close IDM Light completely">Exit IDM Light</button>
+        <button type="button" id="s-quit" class="btn ghost" title="Close DownLite completely">Exit DownLite</button>
         <span class="grow"></span>
         <button type="button" id="s-cancel" class="btn">Cancel</button>
         <button type="button" id="s-save" class="btn primary">Save</button>

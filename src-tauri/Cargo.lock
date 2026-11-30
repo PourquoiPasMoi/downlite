@@ -849,6 +849,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "downlite"
+version = "1.1.0"
+dependencies = [
+ "arboard",
+ "chrono",
+ "futures-util",
+ "percent-encoding",
+ "reqwest 0.12.28",
+ "serde",
+ "serde_json",
+ "tauri",
+ "tauri-build",
+ "tauri-plugin-autostart",
+ "tauri-plugin-notification",
+ "tauri-plugin-opener",
+ "tauri-plugin-single-instance",
+ "tokio",
+ "tokio-util",
+ "uuid",
+ "windows-sys 0.59.0",
+]
+
+[[package]]
 name = "dpi"
 version = "0.1.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1717,29 +1740,6 @@ name = "ident_case"
 version = "1.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b9e0384b61958566e926dc50660321d12159025e767c18e043daf26b70104c39"
-
-[[package]]
-name = "idm-light"
-version = "1.0.1"
-dependencies = [
- "arboard",
- "chrono",
- "futures-util",
- "percent-encoding",
- "reqwest 0.12.28",
- "serde",
- "serde_json",
- "tauri",
- "tauri-build",
- "tauri-plugin-autostart",
- "tauri-plugin-notification",
- "tauri-plugin-opener",
- "tauri-plugin-single-instance",
- "tokio",
- "tokio-util",
- "uuid",
- "windows-sys 0.59.0",
-]
 
 [[package]]
 name = "idna"

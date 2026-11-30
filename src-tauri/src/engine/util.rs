@@ -119,7 +119,7 @@ pub fn extension_for_mime(mime: &str) -> Option<&'static str> {
     })
 }
 
-/// IDM-style file categories.
+/// File categories, picked by extension.
 pub fn category_for(file_name: &str) -> &'static str {
     let ext = Path::new(file_name)
         .extension()

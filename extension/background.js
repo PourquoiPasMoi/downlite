@@ -1,4 +1,4 @@
-// IDM Light browser integration.
+// DownLite browser integration.
 // Downloads started in the browser are handed to the app over
 // http://127.0.0.1:47321. If the app is not running, the browser keeps them.
 
@@ -29,7 +29,7 @@ async function sendToApp({ url, referrer, fileName }) {
   try {
     const res = await fetch(`${APP}/add`, {
       method: "POST",
-      headers: { "Content-Type": "application/json", "X-IDML": "1" },
+      headers: { "Content-Type": "application/json", "X-DownLite": "1" },
       body: JSON.stringify(body),
       signal: AbortSignal.timeout(3000),
     });
@@ -46,8 +46,8 @@ function baseName(path) {
 // Right-click menu on links and media.
 chrome.runtime.onInstalled.addListener(() => {
   chrome.contextMenus.create({
-    id: "idml-link",
-    title: "Download with IDM Light",
+    id: "downlite-link",
+    title: "Download with DownLite",
     contexts: ["link", "video", "audio", "image"],
   });
 });

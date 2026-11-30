@@ -359,7 +359,7 @@ impl DownloadManager {
     }
 
     /// Replace an expired link with a fresh one and keep the progress
-    /// (IDM's "Refresh download address").
+    /// ("Change address" in the UI).
     pub async fn update_url(&self, id: &str, url: String) -> Result<(), String> {
         let job = self.job(id)?;
         let (headers, total, active) = {

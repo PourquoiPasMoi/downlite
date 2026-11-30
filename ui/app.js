@@ -1,4 +1,4 @@
-// IDM Light UI. It talks to the Rust engine only through `api` and the two
+// DownLite UI. It talks to the Rust engine only through `api` and the two
 // events below, so the whole interface can be replaced without touching Rust.
 const { invoke } = window.__TAURI__.core;
 const { listen } = window.__TAURI__.event;
@@ -628,7 +628,7 @@ Flow.attach($("#flow-canvas"));
   const clamp = (h) => Math.round(Math.max(160, Math.min(window.innerHeight - 180, h)));
   const apply = (h) => panel.style.setProperty("--details-h", `${clamp(h)}px`);
   let saved = DEFAULT;
-  try { saved = Number(localStorage.getItem("idml.detailsHeight")) || DEFAULT; } catch {}
+  try { saved = Number(localStorage.getItem("downlite.detailsHeight")) || DEFAULT; } catch {}
   apply(saved);
 
   handle.addEventListener("pointerdown", (e) => {
@@ -643,14 +643,14 @@ Flow.attach($("#flow-canvas"));
       handle.removeEventListener("pointermove", move);
       handle.classList.remove("dragging");
       document.body.classList.remove("resizing");
-      try { localStorage.setItem("idml.detailsHeight", String(panel.getBoundingClientRect().height)); } catch {}
+      try { localStorage.setItem("downlite.detailsHeight", String(panel.getBoundingClientRect().height)); } catch {}
     };
     handle.addEventListener("pointermove", move);
     handle.addEventListener("pointerup", up, { once: true });
   });
   handle.addEventListener("dblclick", () => {
     apply(DEFAULT);
-    try { localStorage.removeItem("idml.detailsHeight"); } catch {}
+    try { localStorage.removeItem("downlite.detailsHeight"); } catch {}
   });
   window.addEventListener("resize", () => apply(panel.getBoundingClientRect().height));
 })();

@@ -38,10 +38,10 @@ impl EngineEvents for HostEvents {
         if let Some(tray) = self.app.tray_by_id(TRAY_ID) {
             let active: Vec<&DownloadView> = list.iter().filter(|d| d.status.is_active()).collect();
             let tip = if active.is_empty() {
-                "IDM Light".to_string()
+                "DownLite".to_string()
             } else {
                 let speed: u64 = active.iter().map(|d| d.speed).sum();
-                format!("IDM Light: {} downloading, {}/s", active.len(), human(speed))
+                format!("DownLite: {} downloading, {}/s", active.len(), human(speed))
             };
             let _ = tray.set_tooltip(Some(tip));
         }
@@ -69,7 +69,7 @@ impl EngineEvents for HostEvents {
             "shutdown" => {
                 // 60 s grace period; `shutdown /a` cancels it.
                 let _ = std::process::Command::new("shutdown")
-                    .args(["/s", "/t", "60", "/c", "IDM Light: scheduled downloads finished"])
+                    .args(["/s", "/t", "60", "/c", "DownLite: scheduled downloads finished"])
                     .spawn();
             }
             _ => {}
@@ -100,6 +100,38 @@ pub(crate) fn show_main(app: &AppHandle) {
 pub(crate) fn on_clipboard_link(app: &AppHandle, dl: bridge::ExternalDownload) {
     show_main(app);
     let _ = app.emit("external:add", &dl);
+}
+
+/// 1.1.0 renamed the app from "IDM Light" (data in `com.idmlight.app`) to
+/// DownLite. On the first start after the rename, copy the old settings and
+/// download list over and remove the old sign-in entry, so Windows does not
+/// start the app under both names.
+fn migrate_from_old_name(app: &AppHandle) {
+    let Ok(new_dir) = app.path().app_data_dir() else { return };
+    let Some(old_dir) = new_dir.parent().map(|p| p.join("com.idmlight.app")) else { return };
+    if !old_dir.is_dir() || new_dir.join("settings.json").exists() || new_dir.join("downloads.json").exists() {
+        return;
+    }
+    if std::fs::create_dir_all(&new_dir).is_err() {
+        return;
+    }
+    if let Ok(entries) = std::fs::read_dir(&old_dir) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_file() {
+                let _ = std::fs::copy(&path, new_dir.join(entry.file_name()));
+            }
+        }
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let _ = std::process::Command::new("reg")
+            .args(["delete", r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run", "/v", "IDM Light", "/f"])
+            .creation_flags(CREATE_NO_WINDOW)
+            .status();
+    }
 }
 
 /// Keep the Windows "Run" entry in line with the setting.
@@ -140,7 +172,7 @@ pub(crate) fn on_external_download(app: &AppHandle, dl: bridge::ExternalDownload
 }
 
 fn build_tray(app: &tauri::App) -> tauri::Result<()> {
-    let show = MenuItem::with_id(app, "show", "Show IDM Light", true, None::<&str>)?;
+    let show = MenuItem::with_id(app, "show", "Show DownLite", true, None::<&str>)?;
     let resume = MenuItem::with_id(app, "resume_all", "Resume all", true, None::<&str>)?;
     let stop = MenuItem::with_id(app, "stop_all", "Stop all", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "Exit", true, None::<&str>)?;
@@ -149,7 +181,7 @@ fn build_tray(app: &tauri::App) -> tauri::Result<()> {
 
     TrayIconBuilder::with_id(TRAY_ID)
         .icon(app.default_window_icon().cloned().expect("window icon"))
-        .tooltip("IDM Light")
+        .tooltip("DownLite")
         .menu(&menu)
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| {
@@ -188,6 +220,7 @@ pub fn run() {
         ))
         .setup(|app| {
             updater::cleanup();
+            migrate_from_old_name(app.handle());
             let data_dir = app.path().app_data_dir()?;
             let downloads = app
                 .path()
@@ -245,7 +278,7 @@ pub fn run() {
             commands::install_update,
         ])
         .build(tauri::generate_context!())
-        .expect("error while building IDM Light");
+        .expect("error while building DownLite");
 
     app.run(|handle, event| {
         if let tauri::RunEvent::Exit = event {

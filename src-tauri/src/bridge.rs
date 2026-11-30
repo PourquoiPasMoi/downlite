@@ -93,7 +93,7 @@ async fn handle(mut sock: TcpStream, app: AppHandle) -> std::io::Result<()> {
 
     match (method.as_str(), path.as_str()) {
         ("GET", "/ping") => {
-            let body = format!(r#"{{"app":"idm-light","version":"{}"}}"#, env!("CARGO_PKG_VERSION"));
+            let body = format!(r#"{{"app":"downlite","version":"{}"}}"#, env!("CARGO_PKG_VERSION"));
             respond(&mut sock, 200, &body).await
         }
         ("POST", "/add") => {
@@ -101,7 +101,9 @@ async fn handle(mut sock: TcpStream, app: AppHandle) -> std::io::Result<()> {
             let from_extension = origin.starts_with("chrome-extension://")
                 || origin.starts_with("moz-extension://")
                 || origin.starts_with("extension://"); // Edge / Opera variants
-            if !from_extension || header("x-idml").as_deref() != Some("1") {
+            // "x-idml" is what extensions from before the rename send.
+            let marked = header("x-downlite").or_else(|| header("x-idml")).as_deref() == Some("1");
+            if !from_extension || !marked {
                 return respond(&mut sock, 403, r#"{"error":"forbidden"}"#).await;
             }
             let len: usize = header("content-length").and_then(|v| v.parse().ok()).unwrap_or(0);

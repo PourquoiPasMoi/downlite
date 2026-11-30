@@ -1,13 +1,13 @@
 //! Manual check against a real server: cargo test --test real -- --ignored --nocapture
 use std::time::{Duration, Instant};
-use idm_light_lib::engine::DownloadManager;
-use idm_light_lib::engine::model::{DownloadView, Status};
+use downlite_lib::engine::DownloadManager;
+use downlite_lib::engine::model::{DownloadView, Status};
 
 #[tokio::test(flavor = "multi_thread")]
 #[ignore]
 async fn real_pause() {
-    let url = std::env::var("IDML_URL").unwrap_or("https://cdimage.kali.org/kali-2026.3/kali-linux-2026.3-installer-amd64.iso".into());
-    let dir = std::env::temp_dir().join("idml-real");
+    let url = std::env::var("DOWNLITE_URL").unwrap_or("https://cdimage.kali.org/kali-2026.3/kali-linux-2026.3-installer-amd64.iso".into());
+    let dir = std::env::temp_dir().join("downlite-real");
     let _ = std::fs::remove_dir_all(&dir);
     let mgr = DownloadManager::new(Box::new(|_: Vec<DownloadView>| {}), dir.join("data"), dir.join("dl"));
     let d = mgr.add(url, None, None, true, vec![]).await.unwrap();

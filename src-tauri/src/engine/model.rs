@@ -117,7 +117,7 @@ pub struct DownloadView {
 #[serde(rename_all = "camelCase", default)]
 pub struct Settings {
     pub download_dir: String,
-    /// Connections per download (IDM default: 8).
+    /// Connections per download (default: 8).
     pub connections: u8,
     /// Downloads running at the same time.
     pub max_active: u8,

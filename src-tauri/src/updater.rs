@@ -13,7 +13,7 @@ use std::time::Duration;
 use tauri::{AppHandle, Emitter};
 use tokio::io::AsyncWriteExt;
 
-pub const REPO: &str = "PourquoiPasMoi/idm-light";
+pub const REPO: &str = "PourquoiPasMoi/downlite";
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 #[derive(Debug, Clone, Serialize)]
@@ -58,7 +58,7 @@ struct Progress {
 
 fn client() -> Result<reqwest::Client, String> {
     reqwest::Client::builder()
-        .user_agent(concat!("idm-light/", env!("CARGO_PKG_VERSION")))
+        .user_agent(concat!("downlite/", env!("CARGO_PKG_VERSION")))
         .connect_timeout(Duration::from_secs(15))
         .build()
         .map_err(|e| e.to_string())

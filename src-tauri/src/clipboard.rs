@@ -1,5 +1,5 @@
 //! Clipboard monitoring: when an address to a file (zip, exe, mp4…) is
-//! copied anywhere, offer to download it, like IDM does.
+//! copied anywhere, offer to download it.
 //!
 //! Windows bumps a sequence number on every clipboard change, so the text is
 //! only read when something new was copied.

@@ -1,12 +1,17 @@
 [package]
-name = "idm-light"
-version = "1.0.1"
+name = "downlite"
+version = "1.1.0"
 description = "Lightweight segmented download manager"
 edition = "2021"
 
 [lib]
-name = "idm_light_lib"
+name = "downlite_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
+
+# The exe is DownLite.exe.
+[[bin]]
+name = "DownLite"
+path = "src/main.rs"
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
