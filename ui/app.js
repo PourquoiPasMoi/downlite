@@ -763,3 +763,34 @@ api.version().then((v) => ($("#s-version").textContent = v));
 // Check shortly after start, then every 6 hours.
 setTimeout(() => checkForUpdates({ quiet: true }), 4000);
 setInterval(() => checkForUpdates({ quiet: true }), 6 * 3600 * 1000);
+
+// ---------- opening animation ----------
+(() => {
+  const splash = $("#splash");
+  const body = document.body;
+  const finish = () => {
+    body.classList.remove("booting");
+    splash.remove();
+  };
+  if (matchMedia("(prefers-reduced-motion: reduce)").matches) return finish();
+
+  setTimeout(() => {
+    // Fly the big mark onto the small one in the title bar (FLIP).
+    const mark = $("#splash-mark");
+    const from = mark.getBoundingClientRect();
+    const to = $(".brand-mark").getBoundingClientRect();
+    splash.classList.add("leaving");
+    const s = to.width / from.width;
+    mark.style.transform = `translate(${to.left - from.left}px, ${to.top - from.top}px) scale(${s})`;
+    mark.style.borderRadius = `${6 / s}px`;
+    setTimeout(() => {
+      body.classList.remove("booting");
+      body.classList.add("entering");
+      splash.classList.add("done");
+    }, 420);
+    setTimeout(() => {
+      splash.remove();
+      body.classList.remove("entering");
+    }, 1000);
+  }, 1250);
+})();

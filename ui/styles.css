@@ -463,3 +463,67 @@ body.resizing * { user-select: none; }
 .notes:empty { display: none; }
 .up-progress { display: flex; align-items: center; gap: 12px; }
 .up-progress .bar { flex: 1; }
+
+/* ---------- opening animation ---------- */
+.splash {
+  position: fixed; inset: 0; z-index: 100;
+  display: grid; place-items: center;
+  background: var(--bg);
+  transition: opacity 420ms var(--ease);
+}
+.splash-stage { display: flex; flex-direction: column; align-items: center; gap: 20px; }
+.splash-mark {
+  width: 64px; height: 64px; border-radius: 16px;
+  display: grid; place-items: center;
+  background: var(--accent); color: var(--on-accent);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.25);
+  transform-origin: top left;
+  animation: mark-in 520ms var(--ease) both;
+}
+.splash-mark svg {
+  width: 40px; height: 40px; fill: none; stroke: currentColor;
+  stroke-width: 2; stroke-linecap: round; stroke-linejoin: round;
+}
+.splash-mark path { stroke-dasharray: 1; stroke-dashoffset: 1; animation: draw 420ms var(--ease) forwards; }
+.splash-mark path:nth-child(1) { animation-delay: 180ms; }
+.splash-mark path:nth-child(2) { animation-delay: 360ms; }
+.splash-mark path:nth-child(3) { animation-delay: 520ms; }
+.splash-lanes { display: flex; gap: 4px; width: 160px; }
+.splash-lanes i {
+  flex: 1; height: 4px; border-radius: 2px; overflow: hidden;
+  background: var(--track); position: relative;
+}
+.splash-lanes i::after {
+  content: ""; position: absolute; inset: 0; background: var(--accent);
+  transform: scaleX(0); transform-origin: left center;
+  animation: lane 520ms var(--ease) forwards;
+}
+.splash-lanes i:nth-child(1)::after { animation-delay: 560ms; }
+.splash-lanes i:nth-child(2)::after { animation-delay: 600ms; }
+.splash-lanes i:nth-child(3)::after { animation-delay: 640ms; }
+.splash-lanes i:nth-child(4)::after { animation-delay: 680ms; }
+.splash-lanes i:nth-child(5)::after { animation-delay: 720ms; }
+.splash-lanes i:nth-child(6)::after { animation-delay: 760ms; }
+.splash-lanes i:nth-child(7)::after { animation-delay: 800ms; }
+.splash-lanes i:nth-child(8)::after { animation-delay: 840ms; }
+.splash-word {
+  font-size: 15px; font-weight: 600; letter-spacing: 0.01em; color: var(--text);
+  animation: rise 420ms var(--ease) 700ms both;
+}
+.splash .splash-lanes, .splash .splash-word { transition: opacity 240ms var(--ease); }
+.splash.leaving .splash-lanes, .splash.leaving .splash-word { opacity: 0; }
+.splash.leaving .splash-mark { animation: none; transition: transform 560ms var(--ease), border-radius 560ms var(--ease); }
+.splash.done { opacity: 0; pointer-events: none; }
+
+body.booting .brand-mark { visibility: hidden; }
+body.booting .toolbar, body.booting .main, body.booting .details { opacity: 0; }
+body.entering .toolbar, body.entering .main, body.entering .details {
+  animation: rise 420ms var(--ease) both;
+}
+body.entering .main { animation-delay: 60ms; }
+body.entering .details { animation-delay: 120ms; }
+
+@keyframes mark-in { from { opacity: 0; transform: scale(0.72); } to { opacity: 1; transform: none; } }
+@keyframes draw { to { stroke-dashoffset: 0; } }
+@keyframes lane { to { transform: scaleX(1); } }
+@keyframes rise { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
