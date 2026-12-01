@@ -164,7 +164,7 @@ function sandbox() {
   vm.createContext(ctx);
   vm.runInContext(fs.readFileSync(ext("background.js"), "utf8"), ctx);
   const fire = (name, ...args) => (listeners[name] || []).map((l) => l.fn(...args));
-  const ask = (msg) => new Promise((resolve) => { for (const l of listeners.message) if (l.fn(msg, {}, resolve)) return; });
+  const ask = (msg, sender = {}) => new Promise((resolve) => { for (const l of listeners.message) if (l.fn(msg, sender, resolve)) return; });
   const settle = () => new Promise((r) => setTimeout(r, 30));
   return { fire, ask, settle, store, badges, posts, listeners };
 }
@@ -245,4 +245,31 @@ test("background: a new page empties the list, a closed tab forgets it", async (
   s.fire("tabs.removed", 9);
   await s.settle();
   assert.equal(s.store[key], undefined);
+});
+
+test("YouTube's pieces are never listed: only its page is worth sending", () => {
+  assert.equal(D.classify(resp({ url: "https://rr1---sn-abc.googlevideo.com/videoplayback?itag=137&range=0-900000", contentType: "video/mp4", contentLength: "900000" })), null);
+  assert.equal(D.needsPage("https://www.youtube.com/watch?v=x"), true);
+  assert.equal(D.needsPage("https://youtu.be/x"), true);
+  assert.equal(D.needsPage("https://notyoutube.com/x"), false);
+});
+
+test("background: the player button sends a real file, else what the page streams, else the page", async () => {
+  const tab = { id: 7, title: "Great video page", url: "https://site.example/watch?v=1" };
+  // a player playing a plain file
+  let s = sandbox();
+  let res = await s.ask({ type: "video", src: "https://cdn.example/movie.mp4", pageUrl: tab.url }, { tab });
+  assert.equal(res.ok, true);
+  assert.deepEqual([s.posts[0].url, s.posts[0].kind], ["https://cdn.example/movie.mp4", "media"]);
+  // a blob: player: the playlist the page loaded
+  s = sandbox();
+  s.fire("headers", { tabId: 7, url: "https://cdn.example/v/master.m3u8", type: "xmlhttprequest", statusCode: 200, responseHeaders: headers({ "Content-Type": "application/vnd.apple.mpegurl" }), documentUrl: tab.url });
+  await s.settle();
+  res = await s.ask({ type: "video", src: "blob:https://site.example/1234", pageUrl: tab.url }, { tab });
+  assert.deepEqual([res.ok, s.posts[0].url, s.posts[0].kind], [true, "https://cdn.example/v/master.m3u8", "hls"]);
+  // YouTube: the page, for yt-dlp
+  s = sandbox();
+  const yt = { id: 8, title: "A video - YouTube", url: "https://www.youtube.com/watch?v=abc" };
+  res = await s.ask({ type: "video", src: "blob:https://www.youtube.com/5678", pageUrl: yt.url }, { tab: yt });
+  assert.deepEqual([res.ok, s.posts[0].url, s.posts[0].kind], [true, "https://www.youtube.com/watch?v=abc", "page"]);
 });

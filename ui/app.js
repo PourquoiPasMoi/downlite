@@ -1231,6 +1231,14 @@ async function openAdd({ url = "", headers = null, fileName = null, fromBrowser 
   if (!dlgAdd.open) dlgAdd.showModal();
   $("#add-urls").focus();
   syncYtButton();
+  if (kind === "page") {
+    // A video on a page that streams it in pieces (YouTube and the like):
+    // only yt-dlp can put it together.
+    $("#add-title").textContent = title ? "Video from browser" : "Download from browser";
+    if (state.settings?.ytdlp?.enabled) $("#add-ytdlp-btn").click();
+    else addError("This site plays its videos in pieces, so DownLite needs yt-dlp to save them. Turn it on in Settings → Videos, then try again.");
+    return;
+  }
   if (urlsFromBox().length === 1) {
     const info = await checkLink();
     if (info && fileName) $("#add-name").value = fileName;

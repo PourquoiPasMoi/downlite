@@ -1,15 +1,17 @@
-const DEFAULTS = { enabled: true, minSizeKb: 0, skipExt: "", detectMedia: true };
+const DEFAULTS = { enabled: true, minSizeKb: 0, skipExt: "", detectMedia: true, videoButton: true };
 const D = self.DownLiteDetect;
 const el = (id) => document.getElementById(id);
 
 chrome.storage.local.get(DEFAULTS).then((s) => {
   el("enabled").checked = s.enabled;
   el("detectMedia").checked = s.detectMedia;
+  el("videoButton").checked = s.videoButton;
   el("minSizeKb").value = s.minSizeKb;
   el("skipExt").value = s.skipExt;
 });
 el("enabled").onchange = () => chrome.storage.local.set({ enabled: el("enabled").checked });
 el("detectMedia").onchange = () => chrome.storage.local.set({ detectMedia: el("detectMedia").checked });
+el("videoButton").onchange = () => chrome.storage.local.set({ videoButton: el("videoButton").checked });
 el("minSizeKb").onchange = () => chrome.storage.local.set({ minSizeKb: Math.max(0, Number(el("minSizeKb").value) || 0) });
 el("skipExt").onchange = () => chrome.storage.local.set({ skipExt: el("skipExt").value });
 

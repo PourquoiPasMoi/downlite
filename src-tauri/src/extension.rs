@@ -12,6 +12,7 @@ const FILES: &[(&str, &[u8])] = &[
     ("manifest.json", include_bytes!("../../extension/manifest.json")),
     ("background.js", include_bytes!("../../extension/background.js")),
     ("detect.js", include_bytes!("../../extension/detect.js")),
+    ("overlay.js", include_bytes!("../../extension/overlay.js")),
     ("popup.html", include_bytes!("../../extension/popup.html")),
     ("popup.js", include_bytes!("../../extension/popup.js")),
     ("icons/32.png", include_bytes!("../../extension/icons/32.png")),

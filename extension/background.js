@@ -86,14 +86,61 @@ chrome.runtime.onInstalled.addListener(() => {
 });
 
 chrome.contextMenus.onClicked.addListener(async (info, tab) => {
-  const url = info.linkUrl || info.srcUrl;
-  if (!url || !/^(https?:|magnet:)/i.test(url)) return; // magnet links go to the torrent engine
-  const ok = await sendToApp({ url, referrer: info.pageUrl || tab?.url });
+  let ok;
+  if ((info.mediaType === "video" || info.mediaType === "audio") && !info.linkUrl) {
+    // A player's own source is often a blob: (the page feeds it in pieces),
+    // so pick what the page really streams, or hand over the page itself.
+    ok = (await sendVideo({ tab, src: info.srcUrl, pageUrl: info.frameUrl || info.pageUrl || tab?.url })).ok;
+  } else {
+    const url = info.linkUrl || info.srcUrl;
+    if (!url || !/^(https?:|magnet:)/i.test(url)) return; // magnet links go to the torrent engine
+    ok = await sendToApp({ url, referrer: info.pageUrl || tab?.url });
+  }
   if (!ok) {
     chrome.action.setBadgeText({ text: "off" });
     chrome.action.setBadgeBackgroundColor({ color: "#dc2626" });
   }
 });
+
+/**
+ * A video the person asked for (the button on the player or the right-click
+ * menu). In order: the player's own file when it is a real address; what this
+ * page was seen streaming (a playlist first, else the biggest file); the page
+ * itself, which DownLite hands to yt-dlp (YouTube and the like).
+ */
+async function sendVideo({ tab, src, pageUrl, title }) {
+  title = tab?.title || title || "";
+  const referrer = pageUrl || tab?.url;
+  if (src && /^https?:/i.test(src) && !D.needsPage(src)) {
+    const ext = (new URL(src).pathname.split(".").pop() || "").toLowerCase();
+    const kind = ext === "m3u8" ? "hls" : ext === "mpd" ? "dash" : "media";
+    const item = { url: src, kind, ext: kind === "media" ? ext : undefined };
+    const ok = await sendToApp({ url: src, referrer, kind, title, fileName: kind === "media" ? D.fileNameFor(item, title) : undefined });
+    return ok ? { ok, note: "Sent to DownLite" } : { ok, error: "DownLite is not running" };
+  }
+  const page = pageUrl || tab?.url || "";
+  if (tab?.id !== undefined && !D.needsPage(page)) {
+    const list = D.visible(await serial(() => readList(tab.id)));
+    const usable = list.filter((x) => !D.needsPage(x.url));
+    const streams = usable.filter((x) => x.kind === "hls" || x.kind === "dash");
+    const files = usable.filter((x) => x.kind === "media").sort((a, b) => (b.size || 0) - (a.size || 0));
+    const pick = streams.find((x) => !D.blocked(x)) || files[0] || streams[0];
+    if (pick) {
+      if (D.blocked(pick)) return { ok: false, error: D.blocked(pick) };
+      const ok = await sendToApp({
+        url: pick.url,
+        referrer: pick.pageUrl || referrer,
+        kind: pick.kind,
+        title,
+        fileName: pick.kind === "media" ? D.fileNameFor(pick, title) : undefined,
+      });
+      return ok ? { ok, note: "Sent to DownLite" } : { ok, error: "DownLite is not running" };
+    }
+  }
+  if (!/^https?:/i.test(page)) return { ok: false, error: "DownLite cannot save this video" };
+  const ok = await sendToApp({ url: page, referrer, kind: "page", title });
+  return ok ? { ok, note: "Sent to DownLite: it opens there" } : { ok, error: "DownLite is not running" };
+}
 
 // Take over downloads the browser starts.
 chrome.downloads.onCreated.addListener(async (item) => {
@@ -237,6 +284,10 @@ chrome.tabs.onRemoved.addListener((tabId) => {
 chrome.runtime.onMessage.addListener((msg, _sender, reply) => {
   if (msg?.type === "list") {
     serial(() => readList(msg.tabId)).then((list) => reply({ items: D.visible(list) }));
+    return true;
+  }
+  if (msg?.type === "video") {
+    sendVideo({ tab: _sender.tab, src: msg.src, pageUrl: msg.pageUrl, title: msg.title }).then(reply, () => reply({ ok: false }));
     return true;
   }
   if (msg?.type === "send") {

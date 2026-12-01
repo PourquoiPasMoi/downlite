@@ -311,7 +311,9 @@ pub(crate) fn on_external_download(app: &AppHandle, dl: bridge::ExternalDownload
 {why}", dl.url));
             }
         });
-    } else if mgr.settings().confirm_browser_downloads || is_stream {
+    } else if mgr.settings().confirm_browser_downloads || is_stream || dl.kind.as_deref() == Some("page") {
+        // a page address (a video on YouTube and the like) is never saved as
+        // it is: the window asks yt-dlp for the video
         show_main(app);
         let _ = app.emit("external:add", &dl);
     } else {

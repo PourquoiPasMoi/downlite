@@ -48,8 +48,20 @@
    * Is this response media? `d` = { url, type, status, contentType, contentLength, contentRange }.
    * Returns { kind: "hls" | "dash" | "media", ext, mime, size } or null.
    */
+  /**
+   * Sites that feed their player in pieces no single address holds (YouTube's
+   * googlevideo parts are one track and a slice each): only the page address
+   * is worth handing over, and DownLite passes it to yt-dlp.
+   */
+  const PAGE_ONLY = /(^|\.)(youtube\.com|youtube-nocookie\.com|youtu\.be|googlevideo\.com)$/i;
+  function needsPage(url) {
+    const u = parseUrl(url);
+    return !!u && PAGE_ONLY.test(u.hostname);
+  }
+
   function classify(d) {
     if (!d || !/^https?:/i.test(d.url || "")) return null;
+    if (needsPage(d.url)) return null;
     if (d.type && SKIP_TYPES.has(d.type)) return null;
     if (d.status && d.status !== 200 && d.status !== 206) return null;
     const ct = String(d.contentType || "").split(";")[0].trim().toLowerCase();
@@ -207,7 +219,7 @@
     return t ? `${t}.${x.ext || "mp4"}` : last || undefined;
   }
 
-  const api = { MIN_MEDIA, MAX_ITEMS, SKIP_TYPES, classify, inspect, addItem, visible, keyOf, humanSize, humanDuration, qualityFromUrl, describe, blocked, fileNameFor, isoSeconds };
+  const api = { needsPage, MIN_MEDIA, MAX_ITEMS, SKIP_TYPES, classify, inspect, addItem, visible, keyOf, humanSize, humanDuration, qualityFromUrl, describe, blocked, fileNameFor, isoSeconds };
   root.DownLiteDetect = api;
   if (typeof module !== "undefined" && module.exports) module.exports = api;
 })(typeof self !== "undefined" ? self : globalThis);
