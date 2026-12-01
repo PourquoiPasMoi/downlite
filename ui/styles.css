@@ -284,7 +284,7 @@ button { font: inherit; color: inherit; }
 }
 .menu-wrap { position: relative; }
 
-.winctl { display: flex; align-self: stretch; margin-left: var(--sp-2); }
+.winctl { display: flex; flex-shrink: 0; align-self: stretch; margin-left: var(--sp-2); }
 .winctl button {
   width: calc(46 * var(--u)); height: 100%;
   display: grid; place-items: center;
@@ -314,7 +314,7 @@ button { font: inherit; color: inherit; }
 /* search: sits left of the speed readout, grows a little on focus */
 .search {
   position: relative; display: flex; align-items: center; gap: var(--sp-2);
-  flex: 0 1 calc(240 * var(--u)); min-width: calc(140 * var(--u)); height: calc(30 * var(--u));
+  flex: 0 1 calc(240 * var(--u)); min-width: calc(96 * var(--u)); height: calc(30 * var(--u));
   margin-right: var(--sp-3); padding: 0 var(--sp-2) 0 var(--sp-3);
   background: var(--bg); color: var(--muted);
   border: 1px solid var(--line); border-radius: var(--r-md);
@@ -354,13 +354,13 @@ button { font: inherit; color: inherit; }
 .readout .i { width: calc(14 * var(--u)); height: calc(14 * var(--u)); color: var(--ui-accent-ink); }
 
 /* narrower title bar: labels go, icons stay (titles keep the names) */
-@container bar (max-width: 1000px) {
+@container bar (max-width: 1280px) {
   .tool-group .lbl, #btn-scheduler .lbl { display: none; }
   .tool-group .btn, #btn-scheduler { width: var(--ctl); padding: 0; }
-  #btn-whendone .lbl { display: none; }
-}
-@container bar (max-width: 1180px) {
   #btn-whendone:not(.armed) .lbl { display: none; }
+}
+@container bar (max-width: 1000px) {
+  #btn-whendone .lbl { display: none; }
 }
 @container bar (max-width: 900px) {
   .search-keys { display: none; }
@@ -369,12 +369,12 @@ button { font: inherit; color: inherit; }
   .readout { display: none; }
   .search { flex-basis: calc(170 * var(--u)); min-width: calc(110 * var(--u)); margin-right: var(--sp-2); }
   .search:focus-within { flex-basis: calc(210 * var(--u)); }
-  #btn-add .lbl { display: none; }
-  #btn-add { width: var(--ctl); padding: 0; }
   .brand { margin-right: var(--sp-1); }
 }
-@container bar (max-width: 600px) {
-  .brand-name { display: none; }
+@container bar (max-width: 940px) {
+  .brand-name, .readout { display: none; }
+  #btn-add .lbl { display: none; }
+  #btn-add { width: var(--ctl); padding: 0; }
 }
 
 /* ---------- menus ---------- */
@@ -491,6 +491,8 @@ button { font: inherit; color: inherit; }
   /* no scrollbar gutter: it would push every icon and pill off the rail's centre */
   .sidebar::-webkit-scrollbar { display: none; width: 0; }
   .sidebar .nav-label, .sidebar .count { display: none; }
+  /* the logo sits on the same centre line as the rail's icons */
+  .toolbar { padding-left: calc(13.5 * var(--u)); }
   .sidebar [data-filter], .sched-note { justify-content: center; padding: 0; }
   .sidebar [data-filter]::before { left: calc(-1 * var(--sp-2) + 1px); }
   .group-title { font-size: 0; height: 1px; margin: var(--sp-3) var(--sp-1); background: var(--line); }
