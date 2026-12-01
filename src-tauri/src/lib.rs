@@ -25,6 +25,8 @@ use engine::DownloadManager;
 use torrent::TorrentHub;
 
 const TRAY_ID: &str = "main";
+/// The identifier of the released app; any other one is a test build.
+const REAL_IDENTIFIER: &str = "com.downlite.app";
 
 /// Magnet links / .torrent files passed on the command line at launch; the
 /// window asks for them once it is ready.
@@ -169,12 +171,18 @@ pub(crate) fn apply_settings(
     let before = mgr.settings().handle_magnets;
     let saved = mgr.update_settings(settings)?;
     hub.set_limits(saved.speed_limit_kbps, saved.upload_limit_kbps);
-    if saved.handle_magnets && !before {
-        assoc::register()?;
-    } else if !saved.handle_magnets && before {
-        assoc::unregister();
+    if app.config().identifier == REAL_IDENTIFIER {
+        if saved.handle_magnets && !before {
+            assoc::register()?;
+        } else if !saved.handle_magnets && before {
+            assoc::unregister();
+        }
     }
-    sync_autostart(app, saved.start_with_windows);
+    // Test builds run under another identifier: they must never write the
+    // magnet / .torrent registration or the Run entry of a real install.
+    if app.config().identifier == REAL_IDENTIFIER {
+        sync_autostart(app, saved.start_with_windows);
+    }
     Ok(saved)
 }
 
@@ -190,7 +198,7 @@ pub(crate) fn on_clipboard_link(app: &AppHandle, dl: bridge::ExternalDownload) {
 /// start the app under both names.
 fn migrate_from_old_name(app: &AppHandle) {
     // Test builds run under another identifier and must not touch a real install.
-    if app.config().identifier != "com.downlite.app" {
+    if app.config().identifier != REAL_IDENTIFIER {
         return;
     }
     let Ok(new_dir) = app.path().app_data_dir() else { return };
@@ -354,10 +362,12 @@ pub fn run() {
             clipboard::start(app.handle().clone());
 
             let settings = app.state::<Arc<DownloadManager>>().settings();
-            sync_autostart(app.handle(), settings.start_with_windows);
+            if app.config().identifier == REAL_IDENTIFIER {
+                sync_autostart(app.handle(), settings.start_with_windows);
+            }
             // Keep the magnet / .torrent handlers pointing at this exe, and
             // refresh a saved browser extension that is older than this app.
-            let handle_magnets = settings.handle_magnets && app.config().identifier == "com.downlite.app";
+            let handle_magnets = settings.handle_magnets && app.config().identifier == REAL_IDENTIFIER;
             let handle = app.handle().clone();
             std::thread::spawn(move || {
                 if handle_magnets {
