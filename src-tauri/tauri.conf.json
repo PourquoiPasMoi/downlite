@@ -18,6 +18,7 @@
         "minHeight": 480,
         "decorations": false,
         "shadow": true,
+        "dragDropEnabled": false,
         "visible": false
       }
     ],

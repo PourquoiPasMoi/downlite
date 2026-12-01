@@ -856,6 +856,38 @@ let addHeaders = null;   // Cookie/Referer/User-Agent from the browser
 function urlsFromBox() {
   return $("#add-urls").value.split(/\s+/).map((s) => s.trim()).filter(Boolean);
 }
+// Links in any text: the dropped link, a copied paragraph, a .txt list.
+const LINK_RE = /(?:https?:\/\/|magnet:\?)[^\s<>"'`\u2018\u2019\u201c\u201d]+/gi;
+function extractLinks(text) {
+  const found = new Set();
+  const lines = String(text ?? "").split(/\r?\n/).filter((l) => !/^\s*#/.test(l)); // list files may have # comments
+  for (const m of lines.join("\n").matchAll(LINK_RE)) {
+    let u = m[0].replace(/[.,;:!?]+$/, "");
+    // a closing bracket with no opening one belongs to the sentence, not the link
+    while (/[)\]}]$/.test(u) && (u.match(/[(\[{]/g) || []).length < (u.match(/[)\]}]/g) || []).length) u = u.slice(0, -1);
+    if (u.length > 12) found.add(u);
+  }
+  return [...found];
+}
+/** Put links into the Add dialog: open it with them, or add to what is already typed. */
+function addLinks(links, note) {
+  if (!links.length) { toast("No links found"); return; }
+  if (!dlgAdd.open) {
+    openAdd({ url: links.join("\n") });
+    toast(note || `${links.length} link${links.length === 1 ? "" : "s"} ready to add`);
+    return;
+  }
+  const have = urlsFromBox();
+  const fresh = links.filter((u) => !have.includes(u));
+  const all = [...have, ...fresh];
+  $("#add-urls").value = all.join("\n");
+  $("#add-urls").rows = all.length > 3 ? 6 : 3;
+  probed = null;
+  $("#add-info").classList.add("hidden");
+  addError("");
+  const dup = links.length - fresh.length;
+  toast(`${note || `${fresh.length} link${fresh.length === 1 ? "" : "s"} added`}${dup ? ` (${dup} already in the box)` : ""}`);
+}
 function addError(msg) {
   $("#add-error").textContent = msg || "";
   $("#add-error").classList.toggle("hidden", !msg);
@@ -865,6 +897,7 @@ async function openAdd({ url = "", headers = null, fileName = null, fromBrowser 
   addHeaders = headers;
   $("#add-title").textContent = fromBrowser ? (headers?.length ? "Download from browser" : "Download copied address") : "Add download";
   $("#add-urls").value = url;
+  $("#add-urls").rows = urlsFromBox().length > 3 ? 6 : 3;
   $("#add-info").classList.add("hidden");
   addError("");
   if (!url) {
@@ -945,6 +978,26 @@ $("#add-file").onchange = async (e) => {
   e.target.value = "";
   if (files.length && (await addTorrentFiles(files))) dlgAdd.close();
 };
+// "Import from file": a text file with a link on every line
+$("#add-import").onclick = () => $("#add-import-file").click();
+const MAX_LIST_FILE = 8 * 1024 * 1024;
+async function linksFromFiles(files) {
+  const links = [];
+  for (const f of files) {
+    if (f.size > MAX_LIST_FILE) { toast(`${f.name} is too large for a list of links`); continue; }
+    try { links.push(...extractLinks(await f.text())); } catch (e) { toast(`${f.name}: ${e}`); }
+  }
+  return [...new Set(links)];
+}
+$("#add-import-file").onchange = async (e) => {
+  const files = [...e.target.files];
+  e.target.value = "";
+  if (!files.length) return;
+  const links = await linksFromFiles(files);
+  const name = files.length === 1 ? files[0].name : `${files.length} files`;
+  addLinks(links, links.length ? `${links.length} link${links.length === 1 ? "" : "s"} from ${name}` : null);
+  if (!links.length) toast(`No links found in ${name}`);
+};
 async function addTorrentPaths(paths) {
   let added = 0;
   for (const p of paths) {
@@ -952,17 +1005,54 @@ async function addTorrentPaths(paths) {
   }
   if (added) { toast(`${added} torrent${added === 1 ? "" : "s"} added`); await refresh(); }
 }
+// Drops: a link or text dragged from a browser, a .txt list, .torrent files.
+// (The window's own file-drop handler is off, see "dragDropEnabled" in
+// tauri.conf.json: it would refuse everything that is not a file.)
 const dropHint = document.createElement("div");
 dropHint.className = "drop-hint hidden";
-dropHint.textContent = "Drop .torrent files to add them";
+dropHint.textContent = "Drop links, a .txt list or .torrent files to add them";
 document.body.append(dropHint);
-const torrentPaths = (e) => (e.payload?.paths || []).filter((p) => /\.torrent$/i.test(p));
-listen("tauri://drag-enter", (e) => dropHint.classList.toggle("hidden", torrentPaths(e).length === 0));
-listen("tauri://drag-leave", () => dropHint.classList.add("hidden"));
-listen("tauri://drag-drop", (e) => {
+let dragDepth = 0;
+const canDrop = (dt) => !!dt && [...(dt.types || [])].some((t) => ["Files", "text/uri-list", "text/plain", "text/x-moz-url", "text/html"].includes(t));
+// a dialog other than Add is open: leave the drop alone
+const dropBlocked = () => !!document.querySelector("dialog[open]:not(#dlg-add)");
+document.addEventListener("dragenter", (e) => {
+  if (!canDrop(e.dataTransfer)) return;
+  e.preventDefault();
+  dragDepth++;
+  if (!dropBlocked()) dropHint.classList.remove("hidden");
+});
+document.addEventListener("dragover", (e) => {
+  if (!canDrop(e.dataTransfer)) return;
+  e.preventDefault(); // without this the drop is refused and the file would open in the window
+  e.dataTransfer.dropEffect = dropBlocked() ? "none" : "copy";
+});
+document.addEventListener("dragleave", () => {
+  dragDepth = Math.max(0, dragDepth - 1);
+  if (!dragDepth) dropHint.classList.add("hidden");
+});
+document.addEventListener("drop", async (e) => {
+  dragDepth = 0;
   dropHint.classList.add("hidden");
-  const paths = torrentPaths(e);
-  if (paths.length) addTorrentPaths(paths);
+  const dt = e.dataTransfer;
+  if (!canDrop(dt)) return;
+  e.preventDefault();
+  if (dropBlocked()) return;
+  const files = [...(dt.files || [])];
+  const torrents = files.filter((f) => /\.torrent$/i.test(f.name));
+  const lists = files.filter((f) => !/\.torrent$/i.test(f.name) && (f.type.startsWith("text/") || /\.(txt|text|lst|list|csv|url|md)$/i.test(f.name)));
+  let links = await linksFromFiles(lists);
+  if (!files.length) {
+    // dragged text or link: the address list first, then the plain text, then the markup of a dragged link
+    links = extractLinks([dt.getData("text/uri-list"), dt.getData("text/x-moz-url"), dt.getData("text/plain")].join("\n"));
+    if (!links.length) {
+      const hrefs = [...(dt.getData("text/html") || "").matchAll(/href=["']([^"']+)["']/gi)].map((m) => m[1]);
+      links = extractLinks(hrefs.join("\n"));
+    }
+  }
+  if (torrents.length) await addTorrentFiles(torrents);
+  if (links.length) addLinks(links);
+  else if (!torrents.length) toast(files.length ? "Nothing to add: drop links, a .txt list of links or .torrent files" : "No links found in what you dropped");
 });
 
 async function submitAdd(start) {

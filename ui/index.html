@@ -239,7 +239,12 @@
       <label>Addresses or magnet links, one per line
         <textarea id="add-urls" rows="3" spellcheck="false" placeholder="https://example.com/file.zip"></textarea>
       </label>
+      <div class="add-tools">
+        <button type="button" id="add-torrent-file" class="btn ghost small-btn" title="Add a .torrent file from your computer"><svg class="i"><use href="#i-magnet"/></svg>Torrent file</button>
+        <button type="button" id="add-import" class="btn ghost small-btn" title="Add the links in a text file, one per line"><svg class="i"><use href="#i-doc"/></svg>Import from file</button>
+      </div>
       <input type="file" id="add-file" accept=".torrent" multiple hidden />
+      <input type="file" id="add-import-file" accept=".txt,.text,.lst,.list,.csv,.url,text/plain" multiple hidden />
       <div id="add-info" class="info hidden">
         <label>File name <input id="add-name" type="text" spellcheck="false" /></label>
         <label>Save to <input id="add-dir" type="text" spellcheck="false" /></label>
@@ -248,7 +253,6 @@
       <div id="add-error" class="error hidden"></div>
       <div class="actions">
         <button type="button" id="add-check" class="btn ghost">Check address</button>
-        <button type="button" id="add-torrent-file" class="btn ghost" title="Add a .torrent file from your computer"><svg class="i"><use href="#i-magnet"/></svg>Torrent file</button>
         <span class="grow"></span>
         <button type="button" id="add-cancel" class="btn">Cancel</button>
         <button type="button" id="add-later" class="btn">Download later</button>
