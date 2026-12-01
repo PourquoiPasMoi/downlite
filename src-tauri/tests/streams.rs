@@ -487,6 +487,9 @@ async fn live_and_protected_streams_are_refused_with_a_clear_message() {
         "/fairplay.m3u8" => text("application/vnd.apple.mpegurl", "#EXTM3U\n#EXT-X-KEY:METHOD=SAMPLE-AES,URI=\"skd://k\",KEYFORMAT=\"com.apple.streamingkeydelivery\"\n#EXTINF:4,\na.ts\n#EXT-X-ENDLIST\n"),
         "/widevine.m3u8" => text("application/vnd.apple.mpegurl", "#EXTM3U\n#EXT-X-KEY:METHOD=SAMPLE-AES-CTR,URI=\"data:text/plain;base64,AAAA\",KEYFORMAT=\"urn:uuid:edef8ba9-79d6-4ace-a3c8-27dcd51d21ed\"\n#EXTINF:4,\na.ts\n#EXT-X-ENDLIST\n"),
         "/drm-master.m3u8" => text("application/vnd.apple.mpegurl", "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1000,RESOLUTION=640x360\nfairplay.m3u8\n"),
+        "/live.mpd" => text("application/dash+xml", "<MPD type=\"dynamic\"><Period/></MPD>"),
+        "/drm.mpd" => text("application/dash+xml", "<MPD type=\"static\" mediaPresentationDuration=\"PT4S\"><Period><AdaptationSet mimeType=\"video/mp4\"><ContentProtection schemeIdUri=\"urn:uuid:edef8ba9-79d6-4ace-a3c8-27dcd51d21ed\"/><Representation id=\"v\" bandwidth=\"1\"><BaseURL>v.mp4</BaseURL></Representation></AdaptationSet></Period></MPD>"),
+        "/two.mpd" => text("application/dash+xml", "<MPD type=\"static\"><Period duration=\"PT4S\"/><Period duration=\"PT4S\"/></MPD>"),
         "/page.html" => text("text/html", "<html></html>"),
         _ => None,
     }), 0).await;
@@ -497,6 +500,9 @@ async fn live_and_protected_streams_are_refused_with_a_clear_message() {
         ("/fairplay.m3u8", "protected"),
         ("/widevine.m3u8", "protected"),
         ("/drm-master.m3u8", "protected"),
+        ("/live.mpd", "live stream"),
+        ("/drm.mpd", "protected"),
+        ("/two.mpd", "not supported yet"),
         ("/page.html", "HLS playlist"),
     ] {
         let e = mgr.inspect_stream(&srv.url(path), &[], None).await.unwrap_err();
@@ -646,6 +652,83 @@ async fn an_expired_link_fails_clearly_and_a_dropped_connection_is_waited_out() 
     assert!(std::fs::read(dir.join("dl").join("Video").join("flaky.ts")).unwrap() == parts.concat());
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn dash_template_with_separate_audio_and_a_single_file_representation() {
+    let vid = parts_of(31, 5, 60_000);
+    let aud = parts_of(32, 5, 12_000);
+    let vinit = pseudo(33, 500);
+    let ainit = pseudo(34, 300);
+    let (v2, a2, vi, ai) = (vid.clone(), aud.clone(), vinit.clone(), ainit.clone());
+    let whole = pseudo(35, 700_000);
+    let w2 = whole.clone();
+    let srv = serve(handler(move |r| {
+        let p = r.path.as_str();
+        match p {
+            "/d/manifest.mpd" => text("application/dash+xml", r#"<?xml version="1.0"?>
+<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT20S">
+ <Period>
+  <AdaptationSet mimeType="video/mp4" contentType="video">
+   <SegmentTemplate timescale="1000" duration="4000" startNumber="0" initialization="$RepresentationID$/init.mp4" media="$RepresentationID$/seg-$Number$.m4s"/>
+   <Representation id="vlow" bandwidth="500000" width="640" height="360" codecs="avc1.42c01e"/>
+   <Representation id="vhigh" bandwidth="2000000" width="1280" height="720" codecs="avc1.4d401f"/>
+  </AdaptationSet>
+  <AdaptationSet mimeType="audio/mp4" lang="en">
+   <Representation id="aud" bandwidth="96000" codecs="mp4a.40.2">
+    <SegmentTemplate timescale="1000" initialization="aud/init.mp4" media="aud/$Time$.m4s">
+     <SegmentTimeline><S t="0" d="4000" r="4"/></SegmentTimeline>
+    </SegmentTemplate>
+   </Representation>
+  </AdaptationSet>
+ </Period>
+</MPD>"#),
+            "/d/single.mpd" => text("application/dash+xml", r#"<MPD type="static" mediaPresentationDuration="PT10S"><Period><AdaptationSet mimeType="video/mp4"><Representation id="w" bandwidth="800000" height="480"><BaseURL>whole.mp4</BaseURL></Representation></AdaptationSet></Period></MPD>"#),
+            "/d/whole.mp4" => ok("video/mp4", w2.clone()),
+            "/d/vhigh/init.mp4" => ok("video/mp4", vi.clone()),
+            "/d/aud/init.mp4" => ok("audio/mp4", ai.clone()),
+            _ => {
+                if let Some(n) = p.strip_prefix("/d/vhigh/seg-").and_then(|s| s.strip_suffix(".m4s")) {
+                    return ok("video/mp4", v2.get(n.parse::<usize>().ok()?)?.clone());
+                }
+                let t: usize = p.strip_prefix("/d/aud/")?.strip_suffix(".m4s")?.parse().ok()?;
+                ok("audio/mp4", a2.get(t / 4000)?.clone())
+            }
+        }
+    }), 0).await;
+    let dir = temp_dir("dash");
+    let mgr = manager(&dir);
+
+    let info = mgr.inspect_stream(&srv.url("/d/manifest.mpd"), &[], None).await.unwrap();
+    assert_eq!((info.kind.as_str(), info.video_ext.as_str()), ("dash", "mp4"));
+    assert_eq!(info.choices.iter().map(|c| c.height).collect::<Vec<_>>(), vec![720, 360]);
+    assert_eq!(info.choices[0].audio.as_deref(), Some("Audio (en)"));
+    assert!((info.duration - 20.0).abs() < 1e-9);
+
+    let views = mgr.add_stream(req(srv.url("/d/manifest.mpd"), 0, true, Some("Talk"))).await.unwrap();
+    assert_eq!(views.len(), 2);
+    assert_eq!((views[0].file_name.as_str(), views[1].file_name.as_str()), ("Talk.mp4", "Talk (audio).m4a"));
+    assert_eq!(views[0].stream.as_deref(), Some("dash"));
+    wait_for(&mgr, &views[0].id, 30, |d| d.status == Status::Completed).await;
+    wait_for(&mgr, &views[1].id, 30, |d| d.status == Status::Completed).await;
+    let mut want = vinit.clone();
+    for p in &vid { want.extend_from_slice(p); }
+    assert!(std::fs::read(dir.join("dl").join("Video").join("Talk.mp4")).unwrap() == want);
+    let mut want = ainit.clone();
+    for p in &aud { want.extend_from_slice(p); }
+    assert!(std::fs::read(dir.join("dl").join("Video").join("Talk (audio).m4a")).unwrap() == want);
+
+    // the same manifest again, without the sound
+    let v = mgr.add_stream(req(srv.url("/d/manifest.mpd"), 1, false, Some("Talk"))).await.unwrap();
+    assert_eq!(v.len(), 1);
+    assert_eq!(v[0].file_name, "Talk (1).mp4", "a taken name is numbered");
+    assert!(v[0].note.as_deref().unwrap().contains("no sound"));
+
+    // a representation that is one file is an ordinary download
+    let single = mgr.add_stream(req(srv.url("/d/single.mpd"), 0, true, Some("plain.mp4"))).await.unwrap();
+    assert_eq!(single.len(), 1);
+    assert_eq!(single[0].stream, None, "not a stream any more: a normal download");
+    wait_for(&mgr, &single[0].id, 30, |d| d.status == Status::Completed).await;
+    assert!(std::fs::read(dir.join("dl").join("Video").join("plain.mp4")).unwrap() == whole);
+}
 
 #[tokio::test(flavor = "multi_thread")]
 async fn stream_downloads_survive_export_and_import_and_old_lists_still_load() {

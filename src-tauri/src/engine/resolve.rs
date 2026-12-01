@@ -6,6 +6,7 @@ use futures_util::StreamExt;
 use reqwest::{StatusCode, Url};
 
 use super::creds::Login;
+use super::dash::{self, Kind, Source};
 use super::hls::{self, Playlist};
 use super::manager::DownloadManager;
 use super::model::StreamTask;
@@ -161,6 +162,10 @@ pub(crate) async fn load_manifest(
     login: Option<&Login>,
 ) -> Result<Manifest, String> {
     let f = fetch_text(mgr, url, headers, login).await.map_err(|e| e.msg)?;
+    let is_dash = f.text.trim_start().starts_with('<') || f.url.path().to_ascii_lowercase().ends_with(".mpd");
+    if is_dash {
+        return dash_manifest(&f);
+    }
     let title = title_from_url(&f.url);
     match hls::parse(&f.text, &f.url)? {
         Playlist::Media(m) => Ok(Manifest {
@@ -218,6 +223,67 @@ pub(crate) async fn load_manifest(
     }
 }
 
+fn dash_manifest(f: &Fetched) -> Result<Manifest, String> {
+    let mpd = dash::parse(&f.text, f.url.as_str())?;
+    let mut videos: Vec<&dash::Rep> = mpd.reps.iter().filter(|r| r.kind == Kind::Video).collect();
+    videos.sort_by_key(|r| std::cmp::Reverse((r.height, r.bandwidth)));
+    let audio = mpd.reps.iter().filter(|r| r.kind == Kind::Audio).max_by_key(|r| r.bandwidth);
+    let track = |r: &dash::Rep| Track {
+        kind: "dash",
+        source: r.id.clone(),
+        url: match &r.source {
+            Source::Single(u) => u.clone(),
+            _ => f.url.to_string(),
+        },
+        bandwidth: r.bandwidth,
+        direct: matches!(r.source, Source::Single(_)),
+    };
+    let audio_name = |r: &dash::Rep| r.lang.clone().map(|l| format!("Audio ({l})")).unwrap_or_else(|| "Audio".into());
+    let (choices, ext): (Vec<Choice>, &'static str) = if videos.is_empty() {
+        // audio only
+        let mut a: Vec<&dash::Rep> = mpd.reps.iter().filter(|r| r.kind == Kind::Audio).collect();
+        a.sort_by_key(|r| std::cmp::Reverse(r.bandwidth));
+        let ext = a.first().map(|r| plan_ext(r)).unwrap_or("m4a");
+        (
+            a.iter()
+                .map(|r| Choice { label: quality_label(0, r.bandwidth, true), height: 0, bandwidth: r.bandwidth, video: track(r), audio: None })
+                .collect(),
+            ext,
+        )
+    } else {
+        (
+            videos
+                .iter()
+                .map(|r| Choice {
+                    label: quality_label(r.height, r.bandwidth, false),
+                    height: r.height,
+                    bandwidth: r.bandwidth,
+                    video: track(r),
+                    audio: audio.map(|a| (track(a), audio_name(a))),
+                })
+                .collect(),
+            plan_ext(videos[0]),
+        )
+    };
+    Ok(Manifest {
+        kind: "dash",
+        url: f.url.to_string(),
+        title: title_from_url(&f.url),
+        duration: mpd.duration,
+        choices,
+        video_ext: ext,
+    })
+}
+
+pub fn plan_ext(r: &dash::Rep) -> &'static str {
+    if r.mime.contains("webm") {
+        "webm"
+    } else if r.kind == Kind::Audio {
+        "m4a"
+    } else {
+        "mp4"
+    }
+}
 
 /// The parts of a stream that was added earlier, read again from its manifest.
 pub(crate) async fn build_plan(
@@ -234,6 +300,16 @@ pub(crate) async fn build_plan(
                 Playlist::Media(m) => Ok(Plan::from_media(&m, task.role == "audio")),
                 Playlist::Master(_) => Err(RunError::permanent("The address now leads to a list of qualities, not a video. Add it again")),
             }
+        }
+        "dash" => {
+            let f = fetch_text(mgr, url, headers, login).await?;
+            let mpd = dash::parse(&f.text, f.url.as_str()).map_err(RunError::permanent)?;
+            let rep = mpd
+                .reps
+                .iter()
+                .find(|r| r.id == task.source)
+                .ok_or_else(|| RunError::permanent("The quality that was chosen is not in the manifest any more. Add it again"))?;
+            Plan::from_dash(rep).ok_or_else(|| RunError::permanent("This part of the manifest is a single file"))
         }
         other => Err(RunError::permanent(format!("Unknown stream type {other}"))),
     }

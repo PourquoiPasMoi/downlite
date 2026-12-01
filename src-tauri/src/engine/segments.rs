@@ -23,6 +23,7 @@ use tokio::sync::OnceCell;
 use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 
+use super::dash::{Rep, Source};
 use super::hls::{self, Media};
 use super::manager::{DownloadManager, Job};
 use super::model::{Segment, Status};
@@ -71,6 +72,18 @@ impl Plan {
         }
     }
 
+    /// None for a representation that is one plain file.
+    pub fn from_dash(rep: &Rep) -> Option<Plan> {
+        let Source::Segments { init, parts } = &rep.source else { return None };
+        let part = |url: &str, range| PlanPart { url: url.to_string(), range, key: None, iv: [0; 16] };
+        Some(Plan {
+            init: init.as_ref().map(|(u, r)| part(u, *r)),
+            parts: parts.iter().map(|(u, r, _)| part(u, *r)).collect(),
+            durations: parts.iter().map(|(_, _, d)| *d).collect(),
+            keys: Vec::new(),
+            ext: resolve::plan_ext(rep),
+        })
+    }
 }
 
 enum FetchError {
