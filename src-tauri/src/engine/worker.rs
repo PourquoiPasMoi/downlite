@@ -413,7 +413,9 @@ async fn stream_body(
             Ok(Some(Err(e))) => break Err(FetchError::Retry(describe(&e))),
             Ok(Some(Ok(c))) => c,
         };
+        // The global limit and this download's own: the tighter one decides.
         ctx.mgr.limiter.acquire(chunk.len()).await;
+        ctx.job.limiter.acquire(chunk.len()).await;
 
         let seg_end = ctx.job.rec.lock().unwrap().segments[idx].end;
         let buffered = cur + buf.len() as u64;

@@ -7,6 +7,7 @@ const api = {
   probe: (url, headers) => invoke("probe_url", { url, headers }),
   add: (url, fileName, saveDir, start, headers, expectedHash) =>
     invoke("add_download", { url, fileName, saveDir, start, headers, expectedHash }),
+  setLimit: (id, kbps) => invoke("set_download_limit", { id, kbps }),
   verifyChecksum: (id) => invoke("verify_checksum", { id }),
   cancelChecksum: (id) => invoke("cancel_checksum", { id }),
   checksumState: (id) => invoke("checksum_state", { id }),
@@ -474,6 +475,7 @@ function renderDetails() {
     error: d.error ? `Failed: ${d.error}` : "Failed",
   }[d.status];
   Checksum.show(d);
+  syncLimit(d);
   setText($("#d-state"), d.stopping ? "Stopping" : d.seeding ? `Seeding · ${fmtBytes(d.uploadSpeed)}/s up` : label);
   setTitle($("#d-state"), d.error ?? "");
   const torrent = isTorrent(d);
@@ -661,6 +663,33 @@ const Checksum = (() => {
   return self;
 })();
 
+// A download's own speed limit; the tighter of it and the global limit applies.
+function syncLimit(d) {
+  const show = !isTorrent(d) && d.status !== "completed";
+  for (const el of [$("#d-limit-label"), $("#d-limit-row")]) el.classList.toggle("hidden", !show);
+  if (!show) return;
+  const lim = $("#d-limit");
+  const server = d.speedLimitKbps || 0;
+  // follow the engine, but never overwrite what is being typed
+  if (lim._for !== d.id || (lim._server !== server && document.activeElement !== lim)) {
+    lim._for = d.id;
+    lim.value = server || "";
+  }
+  lim._server = server;
+}
+async function applyLimit() {
+  const d = selectedItem();
+  if (!d || isTorrent(d)) return;
+  const lim = $("#d-limit");
+  const kbps = Math.max(0, Math.floor(Number(lim.value) || 0));
+  lim.value = kbps || "";
+  if ((await guard(api.setLimit(d.id, kbps))) === undefined) return;
+  lim._server = kbps;
+  toast(kbps ? `This download is limited to ${fmtBytes(kbps * 1024)}/s` : "No limit of its own on this download");
+}
+$("#d-limit-set").onclick = applyLimit;
+$("#d-limit").addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); applyLimit(); } });
+
 function updateButtons() {
   const d = selectedItem();
   $("#btn-resume").disabled = !d || !canResume(d);
@@ -702,6 +731,7 @@ const actions = {
   resume: (d) => guard(api.start(d.id)),
   stop: (d) => guard(api.stop(d.id)),
   restart: (d) => guard(api.restart(d.id)),
+  limit: () => { const el = $("#d-limit"); el.scrollIntoView({ block: "nearest" }); el.focus(); el.select(); },
   copy: async (d) => { await navigator.clipboard.writeText(d.url); toast(isTorrent(d) ? "Magnet link copied" : "Address copied"); },
   address: (d) => openUrlDialog(d),
   delete: (d) => openDelete(d),
@@ -736,6 +766,7 @@ $("#rows").addEventListener("contextmenu", (e) => {
     folder: true,
     resume: canResume(d),
     stop: canStop(d),
+    limit: !isTorrent(d) && d.status !== "completed",
     restart: !isActive(d) && !isTorrent(d),
     copy: true,
     address: !isActive(d) && d.status !== "completed" && !isTorrent(d),
@@ -1451,6 +1482,7 @@ function fillSettings(s) {
   $("#s-magnets").checked = s.handleMagnets;
   renderMagnetState();
   fillCategories(s);
+  fillBandwidth(s);
   renderTorrentDir();
   $("#s-error").classList.add("hidden");
 }
@@ -1534,6 +1566,60 @@ $("#s-accent").addEventListener("click", (e) => {
 dlgSet.addEventListener("close", () => {
   const s = state.settings;
   if (s) applyLook(s.theme, s.accent);
+});
+
+// ---------- settings: speed schedule ----------
+const bwRules = $("#bw-rules");
+const DAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+function bwCard(r, fresh = false) {
+  const el = document.createElement("div");
+  el.className = `cat-card bw-rule${fresh ? " enter" : ""}`;
+  el.innerHTML = `
+    <div class="bw-line">
+      <label>From <input class="bw-start" type="time" /></label>
+      <label>To <input class="bw-end" type="time" /></label>
+      <label>Limit, KB/s <input class="bw-limit" type="number" min="0" placeholder="0 = unlimited" /></label>
+      <button type="button" class="btn ghost icon-only bw-del" title="Remove this time range" aria-label="Remove this time range">${icon("trash")}</button>
+    </div>
+    <div class="days">${DAYS.map((d) => `<label><input type="checkbox" />${d}</label>`).join("")}</div>`;
+  el.querySelector(".bw-start").value = r.start;
+  el.querySelector(".bw-end").value = r.end;
+  el.querySelector(".bw-limit").value = r.limitKbps || "";
+  el.querySelectorAll(".days input").forEach((c, i) => (c.checked = !!r.days[i]));
+  return el;
+}
+function fillBandwidth(s) {
+  const b = s.bandwidth ?? { enabled: false, rules: [] };
+  $("#bw-enabled").checked = b.enabled;
+  $("#bw-body").classList.toggle("hidden", !b.enabled);
+  bwRules.replaceChildren(...b.rules.map((r) => bwCard(r)));
+}
+function collectBandwidth() {
+  return {
+    enabled: $("#bw-enabled").checked,
+    rules: [...bwRules.children].map((card) => ({
+      days: [...card.querySelectorAll(".days input")].map((c) => c.checked),
+      start: card.querySelector(".bw-start").value || "00:00",
+      end: card.querySelector(".bw-end").value || "07:00",
+      limitKbps: Math.max(0, Math.floor(Number(card.querySelector(".bw-limit").value) || 0)),
+    })),
+  };
+}
+$("#bw-enabled").addEventListener("change", () => {
+  const on = $("#bw-enabled").checked;
+  $("#bw-body").classList.toggle("hidden", !on);
+  if (on && !bwRules.children.length) bwRules.append(bwCard({ days: Array(7).fill(true), start: "00:00", end: "07:00", limitKbps: 0 }, true));
+});
+$("#bw-add").onclick = () => {
+  const card = bwCard({ days: Array(7).fill(true), start: "00:00", end: "07:00", limitKbps: 0 }, true);
+  bwRules.append(card);
+  card.scrollIntoView({ block: "nearest", behavior: "smooth" });
+};
+bwRules.addEventListener("click", (e) => {
+  const card = e.target.closest(".bw-rule");
+  if (!card || !e.target.closest(".bw-del")) return;
+  card.classList.add("leaving");
+  setTimeout(() => card.remove(), 160);
 });
 
 // ---------- settings: categories ----------
@@ -1700,6 +1786,7 @@ $("#s-save").onclick = async () => {
       theme: look.theme,
       accent: look.accent,
       categories: collectCategories(),
+      bandwidth: collectBandwidth(),
       generalFolder: $("#s-general-folder").value.trim(),
       torrentFolder: $("#s-torrent-folder").value.trim(),
     });

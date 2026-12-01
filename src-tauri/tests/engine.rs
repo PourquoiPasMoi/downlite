@@ -171,6 +171,7 @@ struct Spy {
     done_actions: std::sync::Mutex<Vec<String>>,
     /// Pretend a torrent is still downloading.
     others: std::sync::atomic::AtomicBool,
+    limits: std::sync::Mutex<Vec<u64>>,
 }
 
 struct SpyEvents(Arc<Spy>);
@@ -185,6 +186,9 @@ impl downlite_lib::engine::manager::EngineEvents for SpyEvents {
     }
     fn finish_action(&self, action: &str) {
         self.0.done_actions.lock().unwrap().push(action.to_string());
+    }
+    fn speed_limit_changed(&self, kbps: u64) {
+        self.0.limits.lock().unwrap().push(kbps);
     }
 }
 
@@ -634,4 +638,119 @@ async fn a_download_found_running_in_the_file_is_resumed_after_a_crash() {
     again.start_resumed();
     wait_status(&again, &d.id, 60, Status::Completed).await;
     drop(mgr);
+}
+
+// ------------------------------------------------------------------ speed limits
+
+/// Seconds a 3 MB download takes under a global and a per-download limit (KiB/s, 0 = none).
+async fn timed_download(mgr: &Arc<DownloadManager>, url: &str, name: &str, global: u64, own: u64) -> f64 {
+    let mut s = mgr.settings();
+    s.speed_limit_kbps = global;
+    mgr.update_settings(s).unwrap();
+    let d = mgr.add(url.to_string(), Some(name.into()), None, false, vec![]).await.unwrap();
+    mgr.set_download_limit(&d.id, own).unwrap();
+    assert_eq!(find(mgr, &d.id).speed_limit_kbps, own);
+    let started = Instant::now();
+    mgr.start(&d.id).unwrap();
+    wait_for(mgr, &d.id, 60, |d| d.status == Status::Completed).await;
+    started.elapsed().as_secs_f64()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn per_download_limit_and_global_limit_the_tighter_one_wins() {
+    let data = test_data(3 * 1024 * 1024);
+    let url = serve(data.clone(), true, 0).await;
+    let dir = temp_dir("limits");
+    let mgr = DownloadManager::new(Box::new(|_: Vec<DownloadView>| {}), dir.join("data"), dir.join("dl"));
+
+    // 3 MB at 1 MB/s with a one second burst: about 2 s. Unlimited: well under a second.
+    let free = timed_download(&mgr, &url, "free.bin", 0, 0).await;
+    let global_only = timed_download(&mgr, &url, "g.bin", 1024, 0).await;
+    let own_only = timed_download(&mgr, &url, "o.bin", 0, 1024).await;
+    let own_tighter = timed_download(&mgr, &url, "ot.bin", 8192, 1024).await;
+    let global_tighter = timed_download(&mgr, &url, "gt.bin", 1024, 8192).await;
+    println!("free {free:.2}s, global {global_only:.2}s, own {own_only:.2}s, own tighter {own_tighter:.2}s, global tighter {global_tighter:.2}s");
+    assert!(free < 1.5, "unlimited took {free:.2}s");
+    for (what, secs) in [("global", global_only), ("own", own_only), ("own tighter", own_tighter), ("global tighter", global_tighter)] {
+        assert!(secs > 1.5, "{what} limit did not slow the download: {secs:.2}s");
+        assert!(secs < 6.0, "{what} limit slowed it too much: {secs:.2}s");
+    }
+    // A limit can be changed while it runs, and lifted again.
+    let slow = serve(data.clone(), true, 0).await;
+    let mut s = mgr.settings();
+    s.speed_limit_kbps = 0;
+    mgr.update_settings(s).unwrap();
+    let d = mgr.add(slow, Some("live.bin".into()), None, false, vec![]).await.unwrap();
+    mgr.set_download_limit(&d.id, 256).unwrap();
+    mgr.start(&d.id).unwrap();
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    assert!(find(&mgr, &d.id).downloaded < 2 * 1024 * 1024, "the limit is not holding it back");
+    mgr.set_download_limit(&d.id, 0).unwrap();
+    wait_for(&mgr, &d.id, 20, |d| d.status == Status::Completed).await;
+    assert!(mgr.set_download_limit("nope", 5).is_err());
+
+    // The limit is saved with the download.
+    mgr.set_download_limit(&d.id, 321).unwrap();
+    mgr.save_records();
+    let again = DownloadManager::new(Box::new(|_: Vec<DownloadView>| {}), dir.join("data"), dir.join("dl"));
+    assert_eq!(find(&again, &d.id).speed_limit_kbps, 321);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn bandwidth_schedule_changes_the_global_limit_as_time_passes() {
+    use downlite_lib::engine::model::{Bandwidth, BandwidthRule};
+    use std::sync::atomic::Ordering;
+
+    let dir = temp_dir("bw");
+    let spy = Arc::new(Spy::default());
+    let mgr = DownloadManager::new(Box::new(SpyEvents(spy.clone())), dir.join("data"), dir.join("dl"));
+    // 500 KB/s the rest of the day, unlimited 03:00-04:00 (like "unlimited at night")
+    let mut s = mgr.settings();
+    s.speed_limit_kbps = 500;
+    s.bandwidth = Bandwidth {
+        enabled: true,
+        rules: vec![BandwidthRule { days: [true; 7], start: "03:00".into(), end: "04:00".into(), limit_kbps: 0 }],
+    };
+    mgr.update_settings(s).unwrap();
+
+    // Make "now" 02:59, then 03:01 and 04:01, without waiting for the real clock.
+    let minute_now = {
+        use chrono::Timelike;
+        let n = chrono::Local::now();
+        (n.hour() * 60 + n.minute()) as i64
+    };
+    let to = |target: i64| target - minute_now;
+    mgr.set_clock_offset_minutes(to(2 * 60 + 59));
+    assert_eq!(mgr.effective_speed_limit_kbps(), 500);
+    mgr.set_clock_offset_minutes(to(3 * 60 + 1));
+    assert_eq!(mgr.effective_speed_limit_kbps(), 0, "unlimited inside the range");
+
+    // The engine notices on its own tick and tells the host (which tells the torrents).
+    let wait_for_limit = |want: u64| {
+        let spy = spy.clone();
+        async move {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while spy.limits.lock().unwrap().last() != Some(&want) {
+                assert!(Instant::now() < deadline, "limit {want} never announced: {:?}", spy.limits.lock().unwrap());
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        }
+    };
+    wait_for_limit(0).await;
+    mgr.set_clock_offset_minutes(to(4 * 60 + 1));
+    wait_for_limit(500).await;
+    mgr.set_clock_offset_minutes(to(3 * 60 + 30));
+    wait_for_limit(0).await;
+    let _ = spy.others.load(Ordering::Relaxed);
+
+    // Invalid ranges are refused; the schedule survives a restart.
+    let mut bad = mgr.settings();
+    bad.bandwidth.rules[0].start = "25:00".into();
+    assert!(mgr.update_settings(bad).is_err());
+    let mut nodays = mgr.settings();
+    nodays.bandwidth.rules[0].days = [false; 7];
+    assert!(mgr.update_settings(nodays).is_err());
+    let again = DownloadManager::new(Box::new(|_: Vec<DownloadView>| {}), dir.join("data"), dir.join("dl"));
+    assert_eq!(again.settings().bandwidth.rules.len(), 1);
+    assert_eq!(again.settings().bandwidth.rules[0].end, "04:00");
 }

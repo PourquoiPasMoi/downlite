@@ -100,6 +100,15 @@ pub fn verify_checksum(mgr: Mgr<'_>, id: String) -> Result<(), String> {
     mgr.inner().start_checksum(&id)
 }
 
+/// A download's own speed limit in KiB/s (0 = none).
+#[tauri::command]
+pub fn set_download_limit(mgr: Mgr<'_>, id: String, kbps: u64) -> Result<(), String> {
+    if is_torrent(&id) {
+        return Err("Torrents follow the global speed limit".into());
+    }
+    mgr.set_download_limit(&id, kbps)
+}
+
 #[tauri::command]
 pub fn cancel_checksum(mgr: Mgr<'_>, id: String) {
     mgr.cancel_checksum(&id);

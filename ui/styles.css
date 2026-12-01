@@ -769,6 +769,11 @@ body.resizing * { user-select: none; }
 /* ---------- torrents ---------- */
 .t-only { display: none; }
 .facts.is-torrent .t-only { display: block; }
+.facts.is-torrent .h-only { display: none !important; }
+/* a download's own speed limit */
+.limit-row { display: flex; align-items: center; gap: var(--sp-2); }
+.limit-row input[type=number] { width: calc(104 * var(--u)); margin: 0; padding-top: 2px; padding-bottom: 2px; font-family: var(--mono); font-size: var(--fs-sm); }
+.limit-row .small-btn { margin-left: var(--sp-1); }
 .drop-hint {
   position: fixed; inset: calc(var(--bar-h) + var(--sp-3)) var(--sp-4) var(--sp-4); z-index: 50;
   display: grid; place-items: center;
@@ -1234,6 +1239,16 @@ button.cat-icon[aria-expanded="true"] { color: var(--ui-accent-ink); border-colo
 .cat-fields { display: grid; grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr); gap: var(--sp-3); }
 .cat-card label { margin-bottom: var(--sp-3); }
 @media (max-width: 760px) { .cat-fields { grid-template-columns: 1fr; gap: 0; } }
+
+/* ---------- settings: speed schedule ---------- */
+#bw-body { margin-top: calc(-1 * var(--sp-1)); }
+.bw-rule { padding-bottom: var(--sp-3); }
+.bw-line { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1.3fr) auto; gap: var(--sp-3); align-items: end; }
+.bw-line label { margin-bottom: var(--sp-3); }
+.bw-line .bw-del { margin-bottom: var(--sp-3); }
+.bw-rule .days { margin: 0; }
+.bw-rule .days label { margin: 0; }
+@media (max-width: 760px) { .bw-line { grid-template-columns: 1fr 1fr; } }
 
 /* ---------- tray panel (tray.html) ---------- */
 body.tray { display: block; background: var(--card); }

@@ -77,6 +77,10 @@ pub struct DownloadRecord {
     /// It was running (or waiting its turn) when the app closed.
     #[serde(default)]
     pub resume: bool,
+    /// This download's own speed limit in KiB/s, 0 = none. The tighter of this
+    /// and the global limit applies.
+    #[serde(default)]
+    pub speed_limit_kbps: u64,
 }
 
 impl DownloadRecord {
@@ -127,6 +131,7 @@ pub struct DownloadView {
     pub hash_ok: Option<bool>,
     /// The expected checksum is being computed right now.
     pub hash_checking: bool,
+    pub speed_limit_kbps: u64,
 }
 
 /// Name of the category for files that match no other one.
@@ -231,6 +236,67 @@ pub struct Settings {
     /// One of `ACCENTS`.
     pub accent: String,
     pub schedule: Schedule,
+    /// Speed limits that change with the time of day.
+    pub bandwidth: Bandwidth,
+}
+
+/// Time ranges with their own global speed limit.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Bandwidth {
+    pub enabled: bool,
+    /// The first range that matches the time of day decides; outside every
+    /// range the plain speed limit applies.
+    pub rules: Vec<BandwidthRule>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct BandwidthRule {
+    /// Monday..Sunday: the days the range starts on.
+    pub days: [bool; 7],
+    /// "HH:MM" local time; a range that ends before it starts runs past midnight.
+    pub start: String,
+    pub end: String,
+    /// KiB/s, 0 = unlimited.
+    pub limit_kbps: u64,
+}
+
+impl Default for BandwidthRule {
+    fn default() -> Self {
+        Self { days: [true; 7], start: "00:00".into(), end: "07:00".into(), limit_kbps: 0 }
+    }
+}
+
+/// "07:30" -> minutes since midnight.
+pub fn minutes_of(hm: &str) -> Option<u32> {
+    let (h, m) = hm.trim().split_once(':')?;
+    let (h, m): (u32, u32) = (h.parse().ok()?, m.parse().ok()?);
+    (h < 24 && m < 60).then_some(h * 60 + m)
+}
+
+impl Bandwidth {
+    /// The limit (KiB/s, 0 = unlimited) of the range that covers this moment,
+    /// or None when no range does. `weekday` counts from Monday = 0.
+    pub fn limit_at(&self, weekday: usize, minute: u32) -> Option<u64> {
+        if !self.enabled {
+            return None;
+        }
+        let yesterday = (weekday + 6) % 7;
+        self.rules.iter().find_map(|r| {
+            let (Some(a), Some(b)) = (minutes_of(&r.start), minutes_of(&r.end)) else { return None };
+            let hit = if a == b {
+                r.days[weekday] // the whole day
+            } else if a < b {
+                r.days[weekday] && minute >= a && minute < b
+            } else {
+                // past midnight: the evening belongs to the day it started on,
+                // the early morning to the day before
+                (r.days[weekday] && minute >= a) || (r.days[yesterday] && minute < b)
+            };
+            hit.then_some(r.limit_kbps)
+        })
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -285,6 +351,7 @@ impl Default for Settings {
             theme: "system".into(),
             accent: "amber".into(),
             schedule: Schedule::default(),
+            bandwidth: Bandwidth::default(),
         }
     }
 }
@@ -320,6 +387,51 @@ mod tests {
         assert_eq!((s.theme.as_str(), s.accent.as_str()), ("system", "amber"));
         assert!(s.schedule.enabled && s.schedule.stop_time == "07:00");
         assert!(!s.resume_on_start && s.auto_reconnect);
+        assert!(!s.bandwidth.enabled && s.bandwidth.rules.is_empty());
+    }
+
+    fn rule(days: [bool; 7], start: &str, end: &str, limit: u64) -> BandwidthRule {
+        BandwidthRule { days, start: start.into(), end: end.into(), limit_kbps: limit }
+    }
+
+    #[test]
+    fn bandwidth_ranges() {
+        let all = [true; 7];
+        let mut b = Bandwidth {
+            enabled: true,
+            // unlimited from midnight to 07:00, 500 KB/s the rest of the day
+            rules: vec![rule(all, "00:00", "07:00", 0), rule(all, "07:00", "00:00", 500)],
+        };
+        assert_eq!(b.limit_at(2, 0), Some(0));
+        assert_eq!(b.limit_at(2, 6 * 60 + 59), Some(0));
+        assert_eq!(b.limit_at(2, 7 * 60), Some(500));
+        assert_eq!(b.limit_at(2, 23 * 60 + 59), Some(500));
+        // switched off: nothing applies
+        b.enabled = false;
+        assert_eq!(b.limit_at(2, 0), None);
+        b.enabled = true;
+
+        // weekdays only (Mon..Fri), 09:00-17:00; a gap means "no range"
+        let weekdays = [true, true, true, true, true, false, false];
+        let b = Bandwidth { enabled: true, rules: vec![rule(weekdays, "09:00", "17:00", 100)] };
+        assert_eq!(b.limit_at(0, 9 * 60), Some(100));
+        assert_eq!(b.limit_at(0, 17 * 60), None);
+        assert_eq!(b.limit_at(5, 10 * 60), None); // Saturday
+
+        // past midnight: 22:00-06:00 starting on Friday covers Saturday morning, not Monday morning
+        let fri = [false, false, false, false, true, false, false];
+        let b = Bandwidth { enabled: true, rules: vec![rule(fri, "22:00", "06:00", 50)] };
+        assert_eq!(b.limit_at(4, 23 * 60), Some(50));
+        assert_eq!(b.limit_at(5, 5 * 60), Some(50));
+        assert_eq!(b.limit_at(5, 23 * 60), None);
+        assert_eq!(b.limit_at(0, 5 * 60), None);
+
+        // same start and end: the whole day; the first match wins; bad times never match
+        let b = Bandwidth {
+            enabled: true,
+            rules: vec![rule(all, "xx", "07:00", 1), rule(all, "00:00", "00:00", 7), rule(all, "00:00", "12:00", 9)],
+        };
+        assert_eq!(b.limit_at(3, 600), Some(7));
     }
 
     #[test]

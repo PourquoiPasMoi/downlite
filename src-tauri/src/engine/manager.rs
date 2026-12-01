@@ -46,6 +46,10 @@ pub trait EngineEvents: Send + Sync + 'static {
     fn finish_action(&self, _action: &str) {}
     /// The one-shot action was set, or reset to "none" after it ran.
     fn finish_action_changed(&self, _action: &str) {}
+    /// The global download limit in force changed (KiB/s, 0 = unlimited): the
+    /// setting was edited, or a time range of the bandwidth schedule began or
+    /// ended. Torrents follow it.
+    fn speed_limit_changed(&self, _kbps: u64) {}
 }
 
 /// The one-shot "when everything finishes" choice.
@@ -98,6 +102,8 @@ pub(crate) struct Job {
     hash_checking: AtomicBool,
     /// "Try now" while the download waits for the connection.
     wake: tokio::sync::Notify,
+    /// This download's own limit, on top of the global one.
+    pub limiter: Limiter,
 }
 
 struct SpeedMeter {
@@ -109,6 +115,7 @@ struct SpeedMeter {
 impl Job {
     fn new(rec: DownloadRecord) -> Arc<Self> {
         let bytes = rec.downloaded();
+        let limit = rec.speed_limit_kbps;
         Arc::new(Self {
             rec: Mutex::new(rec),
             cancel: Mutex::new(None),
@@ -116,6 +123,7 @@ impl Job {
             speed: Mutex::new(SpeedMeter { last_bytes: bytes, last_at: Instant::now(), value: 0.0 }),
             hash_checking: AtomicBool::new(false),
             wake: tokio::sync::Notify::new(),
+            limiter: Limiter::new(limit * 1024),
         })
     }
 }
@@ -145,6 +153,10 @@ pub struct DownloadManager {
     reconnect: Mutex<(Duration, Duration)>,
     /// Milliseconds before the first retry of a failed request; doubles up to 16x.
     retry_unit_ms: std::sync::atomic::AtomicU64,
+    /// The global limit last handed to the limiter and the torrents (KiB/s).
+    applied_limit: std::sync::atomic::AtomicU64,
+    /// Minutes added to the clock when the speed schedule is read (tests only).
+    clock_offset_min: std::sync::atomic::AtomicI64,
 }
 
 impl DownloadManager {
@@ -189,7 +201,8 @@ impl DownloadManager {
             .build()
             .expect("failed to build HTTP client");
 
-        let limiter = Limiter::new(settings.speed_limit_kbps * 1024);
+        let start_limit = effective_limit(&settings, 0);
+        let limiter = Limiter::new(start_limit * 1024);
         let mgr = Arc::new(Self {
             events,
             client,
@@ -204,6 +217,8 @@ impl DownloadManager {
             finish: Mutex::new(FinishState { action: "none".into(), seen_busy: false, idle_checks: 0 }),
             reconnect: Mutex::new((Duration::from_secs(5), Duration::from_secs(300))),
             retry_unit_ms: std::sync::atomic::AtomicU64::new(1000),
+            applied_limit: std::sync::atomic::AtomicU64::new(start_limit),
+            clock_offset_min: std::sync::atomic::AtomicI64::new(0),
         });
         mgr.spawn_ticker();
         mgr
@@ -389,6 +404,7 @@ impl DownloadManager {
                 expected_hash,
                 hash_ok: None,
                 resume: false,
+                speed_limit_kbps: 0,
             };
             let job = Job::new(rec.clone());
             jobs.insert(rec.id.clone(), job.clone());
@@ -593,11 +609,56 @@ impl DownloadManager {
                 return Err(format!("Invalid time \"{t}\", use HH:MM"));
             }
         }
-        self.limiter.set_rate(new.speed_limit_kbps * 1024);
+        for r in &new.bandwidth.rules {
+            for t in [&r.start, &r.end] {
+                if parse_hm(t).is_none() {
+                    return Err(format!("Invalid time \"{t}\" in the speed schedule, use HH:MM"));
+                }
+            }
+            if !r.days.iter().any(|d| *d) {
+                return Err("Every time range of the speed schedule needs at least one day".into());
+            }
+        }
         *self.settings.lock().unwrap() = new.clone();
         store::save(&self.settings_path, &new).map_err(|e| e.to_string())?;
+        self.apply_limit();
         self.pump();
         Ok(new)
+    }
+
+    /// The global limit that applies right now, in KiB/s (0 = unlimited): the
+    /// bandwidth schedule's range for this time of day, else the speed limit
+    /// setting.
+    pub fn effective_speed_limit_kbps(&self) -> u64 {
+        let offset = self.clock_offset_min.load(Ordering::Relaxed);
+        effective_limit(&self.settings.lock().unwrap(), offset)
+    }
+
+    /// Tests move the clock the speed schedule reads.
+    #[doc(hidden)]
+    pub fn set_clock_offset_minutes(&self, minutes: i64) {
+        self.clock_offset_min.store(minutes, Ordering::Relaxed);
+    }
+
+    /// Hand the limit in force to the limiter, and to the torrents when it changed.
+    fn apply_limit(&self) {
+        let kbps = self.effective_speed_limit_kbps();
+        self.limiter.set_rate(kbps * 1024);
+        if self.applied_limit.swap(kbps, Ordering::Relaxed) != kbps {
+            self.events.speed_limit_changed(kbps);
+        }
+    }
+
+    /// Give one download its own limit (KiB/s, 0 = none). It works together
+    /// with the global limit: the tighter one wins.
+    pub fn set_download_limit(&self, id: &str, kbps: u64) -> Result<(), String> {
+        let job = self.job(id)?;
+        let kbps = kbps.min(100_000_000);
+        job.rec.lock().unwrap().speed_limit_kbps = kbps;
+        job.limiter.set_rate(kbps * 1024);
+        self.changed();
+        self.save_records();
+        Ok(())
     }
 
     // ---------- when everything finishes ----------
@@ -1067,6 +1128,7 @@ impl DownloadManager {
                 }
                 if tick % 2 == 0 {
                     m.check_finish();
+                    m.apply_limit(); // a time range of the schedule may have begun or ended
                 }
             }
         });
@@ -1145,7 +1207,15 @@ fn view_of(job: &Job) -> DownloadView {
         expected_hash: r.expected_hash.clone(),
         hash_ok: r.hash_ok,
         hash_checking: job.hash_checking.load(Ordering::Relaxed),
+        speed_limit_kbps: r.speed_limit_kbps,
     }
+}
+
+/// The global limit for the time it is now, from the settings alone.
+fn effective_limit(s: &Settings, offset_min: i64) -> u64 {
+    let now = Local::now() + chrono::Duration::minutes(offset_min);
+    let minute = chrono::Timelike::hour(&now) * 60 + chrono::Timelike::minute(&now);
+    s.bandwidth.limit_at(now.weekday().num_days_from_monday() as usize, minute).unwrap_or(s.speed_limit_kbps)
 }
 
 fn clamp_settings(s: &mut Settings) {

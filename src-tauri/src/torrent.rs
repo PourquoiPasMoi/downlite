@@ -235,7 +235,8 @@ impl TorrentHub {
                 }
                 let session = started.ok_or_else(|| format!("Could not start the torrent engine: {last_err}"))?;
                 let st = self.settings();
-                apply_limits(&session, st.speed_limit_kbps, st.upload_limit_kbps);
+                let down = self.app.state::<Arc<DownloadManager>>().effective_speed_limit_kbps();
+                apply_limits(&session, down, st.upload_limit_kbps);
                 Ok::<_, String>(session)
             })
             .await

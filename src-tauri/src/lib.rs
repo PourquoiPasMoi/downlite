@@ -158,6 +158,12 @@ impl EngineEvents for HostEvents {
         power::run(&self.app, action, "DownLite: all downloads finished");
     }
 
+    fn speed_limit_changed(&self, kbps: u64) {
+        if let (Some(hub), Some(s)) = (self.app.try_state::<Arc<TorrentHub>>(), self.settings()) {
+            hub.set_limits(kbps, s.upload_limit_kbps);
+        }
+    }
+
     fn finish_action_changed(&self, action: &str) {
         // Hidden window: it asks again when it comes back.
         if ui_visible(&self.app) {
@@ -196,7 +202,7 @@ pub(crate) fn apply_settings(
 ) -> Result<engine::model::Settings, String> {
     let before = mgr.settings().handle_magnets;
     let saved = mgr.update_settings(settings)?;
-    hub.set_limits(saved.speed_limit_kbps, saved.upload_limit_kbps);
+    hub.set_limits(mgr.effective_speed_limit_kbps(), saved.upload_limit_kbps);
     if app.config().identifier == REAL_IDENTIFIER {
         if saved.handle_magnets && !before {
             assoc::register()?;
@@ -450,6 +456,7 @@ pub fn run() {
             commands::restart_download,
             commands::verify_checksum,
             commands::cancel_checksum,
+            commands::set_download_limit,
             commands::checksum_state,
             commands::get_finish_action,
             commands::set_finish_action,

@@ -194,6 +194,12 @@
             <dt id="d-url-label">Address</dt><dd id="d-url" class="mono ellipsis"></dd>
             <dt>Saved to</dt><dd id="d-path" class="mono ellipsis"></dd>
             <dt id="d-resume-label">Resume</dt><dd id="d-resume"></dd>
+            <dt class="h-only" id="d-limit-label">Limit</dt>
+            <dd class="h-only limit-row" id="d-limit-row" title="Works together with the global limit: the lower of the two applies">
+              <input id="d-limit" type="number" min="0" step="10" inputmode="numeric" placeholder="No limit" aria-labelledby="d-limit-label" />
+              <span class="muted">KB/s</span>
+              <button type="button" class="btn small-btn" id="d-limit-set">Set</button>
+            </dd>
             <dt class="t-only">Speed</dt><dd id="d-speeds" class="t-only mono"></dd>
             <dt class="t-only">Sent</dt><dd id="d-upload" class="t-only"></dd>
           </dl>
@@ -258,6 +264,7 @@
     <hr />
     <button data-act="resume"><svg class="i"><use href="#i-play"/></svg>Resume</button>
     <button data-act="stop"><svg class="i"><use href="#i-stop"/></svg>Stop</button>
+    <button data-act="limit"><svg class="i"><use href="#i-sliders"/></svg>Limit speed…</button>
     <button data-act="restart"><svg class="i"><use href="#i-restart"/></svg>Download again from start</button>
     <hr />
     <button data-act="copy"><svg class="i"><use href="#i-copy"/></svg>Copy address</button>
@@ -460,7 +467,17 @@
             <label>Downloads at once <input id="s-active" type="number" min="1" max="20" /></label>
             <label>Speed limit, KB/s <input id="s-limit" type="number" min="0" placeholder="0 = none" /></label>
           </div>
-          <p class="muted small">The speed limit applies to torrents too.</p>
+          <p class="muted small">The speed limit applies to torrents too. A single download can have a lower limit of its own: select it and set one in the panel below the list.</p>
+          <div class="set-group">
+            <label class="check"><input type="checkbox" id="bw-enabled" /> Change the speed limit at certain times</label>
+          </div>
+          <div id="bw-body" class="hidden">
+            <div class="cat-list" id="bw-rules"></div>
+            <div class="cat-bar">
+              <button type="button" class="btn" id="bw-add"><svg class="i"><use href="#i-plus"/></svg>Add time range</button>
+            </div>
+            <p class="muted small">The first range that covers the time decides, and 0 means unlimited. Outside every range the speed limit above applies. A range that ends before it starts runs past midnight; its days are the days it starts on. Torrents follow it too.</p>
+          </div>
         </section>
 
         <section class="set-sec hidden" data-sec="categories">
