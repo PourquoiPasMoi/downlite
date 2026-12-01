@@ -1274,7 +1274,7 @@ dependencies = [
 
 [[package]]
 name = "downlite"
-version = "2.1.1"
+version = "2.1.2"
 dependencies = [
  "aes",
  "arboard",

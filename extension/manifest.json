@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "DownLite Integration",
-  "version": "2.1.1",
+  "version": "2.1.2",
   "description": "Send browser downloads to the DownLite download manager.",
   "permissions": [
     "downloads",

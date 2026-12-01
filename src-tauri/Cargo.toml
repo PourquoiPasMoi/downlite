@@ -1,6 +1,6 @@
 [package]
 name = "downlite"
-version = "2.1.1"
+version = "2.1.2"
 description = "Lightweight segmented download manager"
 edition = "2021"
 

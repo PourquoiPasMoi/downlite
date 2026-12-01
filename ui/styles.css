@@ -444,6 +444,8 @@ button { font: inherit; color: inherit; }
   white-space: nowrap;
 }
 .group-title:first-child { margin-top: var(--sp-4); }
+/* the categories sit in their own box: lay it out like the sidebar, so each row takes the full width */
+.nav-cats { display: flex; flex-direction: column; gap: 2px; flex-shrink: 0; }
 .sidebar [data-filter], .sched-note {
   position: relative;
   display: flex; align-items: center; gap: calc(10 * var(--u));
