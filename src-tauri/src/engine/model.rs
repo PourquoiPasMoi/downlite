@@ -462,6 +462,16 @@ mod tests {
     }
 
     #[test]
+    fn an_old_download_list_still_loads() {
+        // A 1.3.0 downloads.json entry: none of the checksum, limit, login or resume fields.
+        let old = r#"[{"id":"x","url":"http://a/b","headers":[],"file_name":"b","save_dir":"D:/d","total_size":10,"resumable":true,"segments":[{"start":0,"end":10,"downloaded":4}],"status":"downloading","error":null,"category":"General","created_at":1,"completed_at":null}]"#;
+        let recs: Vec<DownloadRecord> = serde_json::from_str(old).unwrap();
+        let r = &recs[0];
+        assert_eq!((r.expected_hash.clone(), r.hash_ok, r.resume, r.speed_limit_kbps, r.auth_host.clone()), (None, None, false, 0, None));
+        assert_eq!(r.downloaded(), 4);
+    }
+
+    #[test]
     fn bandwidth_ranges() {
         let all = [true; 7];
         let mut b = Bandwidth {
