@@ -28,7 +28,11 @@ The app is a single 9 MB executable that uses about 30 MB of memory. It draws it
 - Downloads can be stopped and resumed, also after closing the app or restarting the computer, as long as the server supports byte ranges. Servers that do not get a single connection that starts over after an error.
 - Connections that fail are retried with growing pauses. If a server refuses extra connections, the remaining ones take over its work.
 - Partial files are written as sparse files, so starting a 5 GB download does not first fill the disk with zeros.
-- A global speed limit and a limit on how many downloads run at once.
+- A global speed limit and a limit on how many downloads run at once. A single download can also get a lower limit of its own (select it, then set one in the panel or in the right-click menu); the tighter of the two applies. Settings → Downloads can change the global limit by time of day and weekday, for example unlimited at night and 500 KB/s the rest of the time.
+- When the connection drops or the server is busy, a download waits and tries again every few minutes (growing up to five), then carries on from where it stopped. A missing or refused file (404, 403) or a full disk is reported at once instead. Settings → Downloads can also resume the downloads that were running when the app closed.
+- Checksums: the details panel of a finished download calculates SHA-256, SHA-1 and MD5 in the background (with progress and Cancel) and compares them with a value you paste. Add download takes an optional expected checksum that is checked when the download finishes, with a notification if it does not match.
+- Proxy: Settings → Network uses no proxy, the one Windows is set to use, or a manual HTTP, HTTPS or SOCKS5 proxy with an optional user name and password. It applies to downloads, address checks and update checks. Torrents do not use it.
+- Logins: when a site asks for a user name and password (HTTP Basic), DownLite asks for them and can remember them for that site. Remembered logins and the proxy password are encrypted with Windows DPAPI in their own file, and are never part of the settings file or an export.
 
 ### Torrents
 
@@ -69,7 +73,8 @@ The panel at the bottom shows the selected download. The flow chart plots the la
 
 ![Scheduler dialog](docs/screenshots/scheduler.png)
 
-- Start unfinished downloads at a set time on chosen days, stop them at another time, and then do nothing, exit, sleep or shut down the computer (with a 60 second warning that `shutdown /a` cancels).
+- Start unfinished downloads at a set time on chosen days, stop them at another time, and then do nothing, exit, sleep or shut down the computer (with a warning you can cancel, in the window or with `shutdown /a`).
+- "When done" in the toolbar does the same once, for whatever is in the list right now, downloads and torrents alike (a torrent that is seeding counts as finished). It resets after it has run, and when the app restarts.
 - Closing the window keeps the app in the tray. The tray icon shows the current speed and has Resume all, Stop all and Exit.
 - Optional start with Windows, straight into the tray.
 - Windows notifications when a download finishes or fails.
