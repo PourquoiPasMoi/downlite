@@ -30,7 +30,8 @@ tokio = { version = "1", features = ["rt-multi-thread", "macros", "fs", "io-util
 tokio-util = "0.7"
 # native-tls = Windows SChannel: no bundled TLS stack, smaller binary.
 # No http2 on purpose: each segment must get its own TCP connection.
-reqwest = { version = "0.12", default-features = false, features = ["native-tls", "stream"] }
+# socks: SOCKS5 proxies. system-proxy: the proxy Windows is set to use.
+reqwest = { version = "0.12", default-features = false, features = ["native-tls", "stream", "socks", "system-proxy"] }
 futures-util = "0.3"
 uuid = { version = "1", features = ["v4"] }
 percent-encoding = "2"
@@ -41,7 +42,7 @@ md-5 = "0.10"
 librqbit = { version = "9.1.0", default-features = false, features = ["default-tls"] }
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_System_IO", "Win32_System_Ioctl", "Win32_System_DataExchange", "Win32_UI_Shell", "Win32_UI_Controls_Dialogs"] }
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Security_Cryptography", "Win32_System_IO", "Win32_System_Ioctl", "Win32_System_DataExchange", "Win32_UI_Shell", "Win32_UI_Controls_Dialogs"] }
 
 [profile.release]
 opt-level = "s"

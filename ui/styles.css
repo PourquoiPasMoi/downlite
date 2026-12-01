@@ -895,7 +895,7 @@ dialog::backdrop { background: rgba(0, 0, 0, 0.45); }
 dialog h2 { margin: 0 0 var(--sp-4); font-size: var(--fs-lg); line-height: 1.5; font-weight: 500; }
 dialog p { margin: 0 0 var(--sp-4); font-size: var(--fs-md); }
 dialog label { display: block; margin-bottom: var(--sp-3); font-size: var(--fs-md); color: var(--text-2); }
-input[type=text], input[type=number], input[type=time], textarea, select {
+input[type=text], input[type=number], input[type=password], input[type=time], textarea, select {
   display: block; width: 100%; margin-top: var(--sp-1);
   font: 400 var(--fs-md)/1.54 var(--font); color: var(--text);
   background: var(--bg);
@@ -905,7 +905,7 @@ input[type=text], input[type=number], input[type=time], textarea, select {
   outline: 2px solid transparent; outline-offset: 1px;
   transition: border-color var(--t-fast) var(--ease), outline-color var(--t-fast) var(--ease), background-color var(--t-fast) var(--ease);
 }
-input[type=text]:hover, input[type=number]:hover, input[type=time]:hover, textarea:hover, select:hover { border-color: color-mix(in srgb, var(--text) 24%, transparent); }
+input[type=text]:hover, input[type=number]:hover, input[type=password]:hover, input[type=time]:hover, textarea:hover, select:hover { border-color: color-mix(in srgb, var(--text) 24%, transparent); }
 input:focus, textarea:focus, select:focus { border-color: var(--ui-accent); outline-color: color-mix(in srgb, var(--ui-accent) 30%, transparent); }
 textarea { resize: vertical; font-family: var(--mono); font-size: var(--fs-sm); }
 select {
@@ -1239,6 +1239,21 @@ button.cat-icon[aria-expanded="true"] { color: var(--ui-accent-ink); border-colo
 .cat-fields { display: grid; grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr); gap: var(--sp-3); }
 .cat-card label { margin-bottom: var(--sp-3); }
 @media (max-width: 760px) { .cat-fields { grid-template-columns: 1fr; gap: 0; } }
+
+/* ---------- settings: network ---------- */
+.set-sec h3.sub { margin-top: var(--sp-6); font-size: var(--fs-base); }
+.callout {
+  margin: var(--sp-4) 0; padding: var(--sp-3) var(--sp-4); font-size: var(--fs-md); color: var(--text-2);
+  background: var(--bg); border: 1px solid var(--line); border-left: 3px solid var(--ui-accent); border-radius: var(--r-md);
+}
+.callout strong { color: var(--text); font-weight: 500; }
+.px-fields { grid-template-columns: minmax(0, 0.8fr) minmax(0, 1.6fr) minmax(0, 0.7fr); }
+.logins { display: flex; flex-direction: column; border: 1px solid var(--line); border-radius: var(--r-lg); background: var(--bg); }
+.logins:empty { display: none; }
+.login-row { display: flex; align-items: center; gap: var(--sp-3); min-height: calc(44 * var(--u)); padding: var(--sp-1) var(--sp-2) var(--sp-1) var(--sp-4); border-top: 1px solid var(--line); animation: rise var(--t-mid) var(--ease); }
+.login-row:first-child { border-top: 0; }
+.login-row .mono { flex: 1; min-width: 0; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.login-row .who { color: var(--muted); font-size: var(--fs-md); }
 
 /* ---------- settings: speed schedule ---------- */
 #bw-body { margin-top: calc(-1 * var(--sp-1)); }

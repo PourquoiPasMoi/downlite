@@ -10,14 +10,18 @@ use serde::Serialize;
 use tokio_util::sync::CancellationToken;
 
 use super::checksum::{self, Hashes};
+use super::creds::{CredStore, Login, PROXY_KEY};
 use super::limiter::Limiter;
 use super::model::{
-    default_categories, DownloadRecord, DownloadView, ProbeInfo, SegmentView, Settings, Status, ACCENTS,
-    CATEGORY_ICONS, GENERAL, THEMES,
+    default_categories, DownloadRecord, DownloadView, LoginInput, ProbeInfo, SegmentView, Settings, Status,
+    ACCENTS, CATEGORY_ICONS, GENERAL, PROXY_KINDS, PROXY_MODES, THEMES,
 };
-use super::probe::{probe, probe_typed, ProbeError};
+use super::net;
+use super::probe::{probe_typed, Probe, ProbeError};
 use super::store;
-use super::util::{check_folder, classify, folder_path, normalize_ext, now_ms, sanitize_filename, unique_name};
+use super::util::{
+    check_folder, classify, folder_path, host_key, normalize_ext, now_ms, sanitize_filename, unique_name,
+};
 use super::worker::{self, RunError};
 
 const USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 \
@@ -85,6 +89,19 @@ struct CheckJob {
 pub struct AddOptions {
     /// Checksum to verify when the download finishes (MD5, SHA-1 or SHA-256, hex).
     pub expected_hash: Option<String>,
+    /// The login typed in the prompt, when the server asked for one.
+    pub login: Option<LoginInput>,
+}
+
+/// Separates the parts of an error that asks for a login: the sentence for
+/// people, then "login", the server, the realm and whether a login was refused.
+/// The window turns it into the login prompt.
+pub const LOGIN_MARK: char = '\u{1f}';
+
+fn login_error(host: Option<String>, realm: &str, rejected: bool) -> String {
+    let say = if rejected { "The server refused that user name or password" } else { "This address needs a login" };
+    let m = LOGIN_MARK;
+    format!("{say}{m}login{m}{}{m}{}{m}{}", host.unwrap_or_default(), realm.replace(m, ""), u8::from(rejected))
 }
 
 impl<F: Fn(Vec<DownloadView>) + Send + Sync + 'static> EngineEvents for F {
@@ -139,7 +156,10 @@ struct SchedulerState {
 
 pub struct DownloadManager {
     events: Box<dyn EngineEvents>,
-    pub(crate) client: Client,
+    client: Mutex<Client>,
+    creds: CredStore,
+    /// Logins typed without "remember": kept until the app closes.
+    session_logins: Mutex<HashMap<String, Login>>,
     records_path: PathBuf,
     settings_path: PathBuf,
     jobs: Mutex<HashMap<String, Arc<Job>>>,
@@ -195,17 +215,22 @@ impl DownloadManager {
             jobs.insert(rec.id.clone(), Job::new(rec));
         }
 
-        let client = Client::builder()
-            .user_agent(USER_AGENT)
-            .connect_timeout(Duration::from_secs(20))
-            .build()
-            .expect("failed to build HTTP client");
+        let creds = CredStore::open(data_dir.join("credentials.json"));
+        settings.proxy.password.clear();
+        settings.proxy.password_set = creds.has(PROXY_KEY);
+        let client = build_client(&settings, &creds).unwrap_or_else(|e| {
+            // A damaged proxy setting must not keep the app from starting.
+            eprintln!("proxy: {e}");
+            Client::builder().user_agent(USER_AGENT).build().expect("failed to build HTTP client")
+        });
 
         let start_limit = effective_limit(&settings, 0);
         let limiter = Limiter::new(start_limit * 1024);
         let mgr = Arc::new(Self {
             events,
-            client,
+            client: Mutex::new(client),
+            creds,
+            session_logins: Mutex::new(HashMap::new()),
             records_path,
             settings_path,
             jobs: Mutex::new(jobs),
@@ -254,6 +279,7 @@ impl DownloadManager {
             .map(|j| {
                 let mut r = j.rec.lock().unwrap().clone();
                 r.headers.clear();
+                r.auth_host = None;
                 r
             })
             .collect();
@@ -278,6 +304,7 @@ impl DownloadManager {
                     continue;
                 }
                 r.headers.clear();
+                r.auth_host = None;
                 r.file_name = sanitize_filename(&r.file_name);
                 if r.status != Status::Completed {
                     r.status = Status::Paused;
@@ -301,12 +328,81 @@ impl DownloadManager {
         self.settings.lock().unwrap().clone()
     }
 
+    /// The HTTP client, with the proxy the settings ask for.
+    pub(crate) fn client(&self) -> Client {
+        self.client.lock().unwrap().clone()
+    }
+
+    /// A client for the update check: its own name, the same proxy.
+    pub fn updater_client(&self, user_agent: &str, connect_timeout: Duration) -> Result<Client, String> {
+        let proxy = self.settings.lock().unwrap().proxy.clone();
+        let password = self.creds.get(PROXY_KEY).map(|l| l.password).unwrap_or_default();
+        net::client(&proxy, &password, user_agent, connect_timeout)
+    }
+
+    /// The login to send to this server, if one is known: typed this session or remembered.
+    pub(crate) fn login_for(&self, host_key: &str) -> Option<Login> {
+        self.session_logins.lock().unwrap().get(host_key).cloned().or_else(|| self.creds.get(host_key))
+    }
+
+    /// Keep a login that worked: for good (encrypted) or until the app closes.
+    fn keep_login(&self, host_key: &str, login: &LoginInput) -> Result<(), String> {
+        let l = Login { user: login.user.clone(), password: login.password.clone() };
+        if login.remember {
+            self.creds.set(host_key, &l)?;
+            self.session_logins.lock().unwrap().remove(host_key);
+        } else {
+            self.session_logins.lock().unwrap().insert(host_key.to_string(), l);
+        }
+        Ok(())
+    }
+
+    /// Servers whose login is remembered, with the user name.
+    pub fn saved_logins(&self) -> Vec<(String, String)> {
+        self.creds.list()
+    }
+
+    pub fn forget_login(&self, host_key: &str) {
+        self.creds.remove(host_key);
+        self.session_logins.lock().unwrap().remove(host_key);
+    }
+
+    /// Ask the server about the address. When it wants a login (HTTP Basic),
+    /// try the one typed in the prompt, else the one known for that server; if
+    /// there is none, or it is refused, the error carries what the prompt needs.
+    /// Returns the probe and, when a login was used, the server it belongs to.
+    async fn probe_login(
+        &self,
+        url: &str,
+        headers: &[(String, String)],
+        typed: Option<&LoginInput>,
+    ) -> Result<(Probe, Option<String>), String> {
+        let client = self.client();
+        let key = host_key(url);
+        match probe_typed(&client, url, headers, None).await {
+            Ok(p) => Ok((p, None)),
+            Err(ProbeError::Login { realm, .. }) => {
+                let known = typed
+                    .map(|t| Login { user: t.user.clone(), password: t.password.clone() })
+                    .or_else(|| key.as_deref().and_then(|k| self.login_for(k)));
+                let Some(login) = known else { return Err(login_error(key, &realm, false)) };
+                match probe_typed(&client, url, headers, Some(&login)).await {
+                    Ok(p) => Ok((p, key)),
+                    Err(ProbeError::Login { realm, .. }) => Err(login_error(key, &realm, true)),
+                    Err(e) => Err(e.to_string()),
+                }
+            }
+            Err(e) => Err(e.to_string()),
+        }
+    }
+
     pub async fn probe_url(
         &self,
         url: &str,
         headers: &[(String, String)],
+        login: Option<&LoginInput>,
     ) -> Result<ProbeInfo, String> {
-        let p = probe(&self.client, url, headers).await?;
+        let (p, _) = self.probe_login(url, headers, login).await?;
         let (category, dir) = self.resolve(&p.file_name);
         Ok(ProbeInfo {
             url: url.trim().to_string(),
@@ -362,7 +458,10 @@ impl DownloadManager {
             ),
             None => None,
         };
-        let p = probe(&self.client, &url, &headers).await?;
+        let (p, auth_host) = self.probe_login(&url, &headers, opts.login.as_ref()).await?;
+        if let (Some(l), Some(key)) = (opts.login.as_ref(), auth_host.as_deref()) {
+            self.keep_login(key, l)?;
+        }
         let name = file_name
             .map(|n| n.trim().to_string())
             .filter(|n| !n.is_empty())
@@ -405,6 +504,7 @@ impl DownloadManager {
                 hash_ok: None,
                 resume: false,
                 speed_limit_kbps: 0,
+                auth_host,
             };
             let job = Job::new(rec.clone());
             jobs.insert(rec.id.clone(), job.clone());
@@ -570,7 +670,7 @@ impl DownloadManager {
         if active {
             return Err("Stop the download before changing its address".into());
         }
-        let p = probe(&self.client, &url, &headers).await?;
+        let (p, auth_host) = self.probe_login(&url, &headers, None).await?;
         if total.is_some() && p.total_size != total {
             return Err(format!(
                 "The new link points to a different file (size {} instead of {})",
@@ -581,6 +681,7 @@ impl DownloadManager {
         {
             let mut r = job.rec.lock().unwrap();
             r.url = url.trim().to_string();
+            r.auth_host = auth_host;
             r.resumable = p.resumable;
             if r.status == Status::Error {
                 r.status = Status::Paused;
@@ -609,6 +710,16 @@ impl DownloadManager {
                 return Err(format!("Invalid time \"{t}\", use HH:MM"));
             }
         }
+        // The proxy: its password goes to the encrypted store, never into the settings.
+        let typed_password = std::mem::take(&mut new.proxy.password);
+        if new.proxy.mode == "manual" {
+            let known = if typed_password.is_empty() {
+                self.creds.get(PROXY_KEY).map(|l| l.password).unwrap_or_default()
+            } else {
+                typed_password.clone()
+            };
+            net::client(&new.proxy, &known, USER_AGENT, Duration::from_secs(20))?;
+        }
         for r in &new.bandwidth.rules {
             for t in [&r.start, &r.end] {
                 if parse_hm(t).is_none() {
@@ -619,11 +730,39 @@ impl DownloadManager {
                 return Err("Every time range of the speed schedule needs at least one day".into());
             }
         }
+        let had_password = !typed_password.is_empty();
+        if had_password {
+            self.creds.set(PROXY_KEY, &Login { user: new.proxy.username.clone(), password: typed_password })?;
+        } else if new.proxy.username.trim().is_empty() {
+            self.creds.remove(PROXY_KEY);
+        }
+        new.proxy.password_set = self.creds.has(PROXY_KEY);
+        let proxy_changed = had_password || {
+            let old = self.settings.lock().unwrap();
+            serde_json::to_value(&old.proxy).ok() != serde_json::to_value(&new.proxy).ok()
+        };
         *self.settings.lock().unwrap() = new.clone();
         store::save(&self.settings_path, &new).map_err(|e| e.to_string())?;
+        if proxy_changed {
+            match build_client(&new, &self.creds) {
+                Ok(c) => *self.client.lock().unwrap() = c,
+                Err(e) => eprintln!("proxy: {e}"),
+            }
+        }
         self.apply_limit();
         self.pump();
         Ok(new)
+    }
+
+    /// A download the server refused for lack of a login: take the one typed in
+    /// the prompt and start it again.
+    pub fn set_download_login(self: &Arc<Self>, id: &str, login: &LoginInput) -> Result<(), String> {
+        let job = self.job(id)?;
+        let url = job.rec.lock().unwrap().url.clone();
+        let key = host_key(&url).ok_or("This address has no server to log in to")?;
+        self.keep_login(&key, login)?;
+        job.rec.lock().unwrap().auth_host = Some(key);
+        self.start(id)
     }
 
     /// The global limit that applies right now, in KiB/s (0 = unlimited): the
@@ -977,11 +1116,11 @@ impl DownloadManager {
         wait: &mut Duration,
         longest: Duration,
     ) -> Result<(), RunError> {
-        let (url, headers) = {
+        let (url, headers, auth_host) = {
             let mut r = job.rec.lock().unwrap();
             r.status = Status::Waiting;
             r.error = Some(format!("Connection lost ({reason}). DownLite keeps trying and carries on when it is back"));
-            (r.url.clone(), r.headers.clone())
+            (r.url.clone(), r.headers.clone(), r.auth_host.clone())
         };
         self.changed();
         loop {
@@ -990,9 +1129,10 @@ impl DownloadManager {
                 _ = job.wake.notified() => {}
                 _ = token.cancelled() => return Err(RunError { msg: "Cancelled".into(), transient: false }),
             }
-            let client = self.client.clone();
+            let client = self.client();
+            let login = auth_host.as_deref().and_then(|k| self.login_for(k));
             let tried = tokio::select! {
-                r = probe_typed(&client, &url, &headers) => r,
+                r = probe_typed(&client, &url, &headers, login.as_ref()) => r,
                 _ = token.cancelled() => return Err(RunError { msg: "Cancelled".into(), transient: false }),
             };
             match tried {
@@ -1218,7 +1358,21 @@ fn effective_limit(s: &Settings, offset_min: i64) -> u64 {
     s.bandwidth.limit_at(now.weekday().num_days_from_monday() as usize, minute).unwrap_or(s.speed_limit_kbps)
 }
 
+/// The HTTP client for these settings.
+fn build_client(s: &Settings, creds: &CredStore) -> Result<Client, String> {
+    let password = creds.get(PROXY_KEY).map(|l| l.password).unwrap_or_default();
+    net::client(&s.proxy, &password, USER_AGENT, Duration::from_secs(20))
+}
+
 fn clamp_settings(s: &mut Settings) {
+    if !PROXY_MODES.contains(&s.proxy.mode.as_str()) {
+        s.proxy.mode = "system".into();
+    }
+    if !PROXY_KINDS.contains(&s.proxy.kind.as_str()) {
+        s.proxy.kind = "http".into();
+    }
+    s.proxy.host = s.proxy.host.trim().to_string();
+    s.proxy.username = s.proxy.username.trim().to_string();
     s.connections = s.connections.clamp(1, 32);
     s.max_active = s.max_active.clamp(1, 20);
     if !THEMES.contains(&s.theme.as_str()) {

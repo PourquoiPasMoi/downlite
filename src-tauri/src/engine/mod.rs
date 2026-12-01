@@ -1,7 +1,9 @@
 pub mod checksum;
+pub mod creds;
 pub mod limiter;
 pub mod manager;
 pub mod model;
+pub mod net;
 pub mod probe;
 pub mod store;
 pub mod util;

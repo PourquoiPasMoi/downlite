@@ -4,9 +4,12 @@ const { invoke } = window.__TAURI__.core;
 const { listen } = window.__TAURI__.event;
 
 const api = {
-  probe: (url, headers) => invoke("probe_url", { url, headers }),
-  add: (url, fileName, saveDir, start, headers, expectedHash) =>
-    invoke("add_download", { url, fileName, saveDir, start, headers, expectedHash }),
+  probe: (url, headers, login) => invoke("probe_url", { url, headers, login }),
+  add: (url, fileName, saveDir, start, headers, expectedHash, login) =>
+    invoke("add_download", { url, fileName, saveDir, start, headers, expectedHash, login }),
+  setLogin: (id, login) => invoke("set_download_login", { id, login }),
+  listLogins: () => invoke("list_logins"),
+  forgetLogin: (host) => invoke("forget_login", { host }),
   setLimit: (id, kbps) => invoke("set_download_limit", { id, kbps }),
   verifyChecksum: (id) => invoke("verify_checksum", { id }),
   cancelChecksum: (id) => invoke("cancel_checksum", { id }),
@@ -516,6 +519,7 @@ function renderDetails() {
     : `<i class="sw sw-total"></i>total <i class="sw sw-conn"></i>each connection`);
   if (torrent && Peers.id !== d.id) Peers.select(d);
   $("#d-open").disabled = d.status !== "completed";
+  $("#d-login").classList.toggle("hidden", torrent || d.status !== "error" || !String(d.error ?? "").startsWith("Login required"));
   $("#d-url-btn").classList.toggle("hidden", torrent);
   $("#d-url-btn").disabled = isActive(d) || d.status === "completed";
 
@@ -849,6 +853,17 @@ $("#btn-delete-done").onclick = async () => {
 $("#d-open").onclick = () => selectedItem() && actions.open(selectedItem());
 $("#d-folder").onclick = () => selectedItem() && actions.folder(selectedItem());
 $("#d-url-btn").onclick = () => selectedItem() && openUrlDialog(selectedItem());
+$("#d-login").onclick = async () => {
+  const d = selectedItem();
+  if (!d) return;
+  let host = d.url;
+  try { host = new URL(d.url).host; } catch { /* shown as typed */ }
+  const login = await askLogin({ host });
+  if (login) {
+    await guard(api.setLogin(d.id, login));
+    await refresh();
+  }
+};
 $("#d-seed").onclick = () => {
   const d = selectedItem();
   if (d) (d.seeding ? actions.stop(d) : actions.resume(d));
@@ -1060,8 +1075,69 @@ listen("torrent:choose", async (e) => {
   Files.choose(e.payload.id);
 });
 
+// ---------- login prompt ----------
+// A server that wants a user name and password (HTTP Basic) makes the engine
+// answer with an error that has extra parts after a separator: the sentence,
+// "login", the server, the realm and whether a login was just refused.
+function loginRequest(err) {
+  const p = String(err).split("\u001f");
+  return p[1] === "login" ? { host: p[2], realm: p[3], rejected: p[4] === "1" } : null;
+}
+const dlgLogin = $("#dlg-login");
+let loginDone = null;
+/** Ask for a user name and password. Resolves {user, password, remember}, or null when cancelled. */
+function askLogin({ host, realm = "", rejected = false }) {
+  if (loginDone) loginDone(null);
+  $("#login-sub").textContent = `${host || "This server"} asks for a user name and password${realm ? ` ("${realm}")` : ""}.`;
+  $("#login-host").textContent = host;
+  $("#login-user").value = "";
+  $("#login-pass").value = "";
+  $("#login-remember").checked = false;
+  const err = $("#login-error");
+  err.textContent = "The server refused that user name or password. Try again.";
+  err.classList.toggle("hidden", !rejected);
+  return new Promise((resolve) => {
+    loginDone = resolve;
+    dlgLogin.showModal();
+    $("#login-user").focus();
+  });
+}
+function finishLogin(ok) {
+  const done = loginDone;
+  loginDone = null;
+  const result = ok && $("#login-user").value
+    ? { user: $("#login-user").value, password: $("#login-pass").value, remember: $("#login-remember").checked }
+    : null;
+  $("#login-pass").value = "";
+  if (dlgLogin.open) dlgLogin.close();
+  if (done) done(result);
+}
+$("#login-ok").onclick = () => {
+  if (!$("#login-user").value) { $("#login-user").focus(); return; }
+  finishLogin(true);
+};
+$("#login-cancel").onclick = () => finishLogin(false);
+dlgLogin.addEventListener("cancel", (e) => { e.preventDefault(); finishLogin(false); });
+dlgLogin.addEventListener("keydown", (e) => { if (e.key === "Enter" && e.target.matches("input[type=text], input[type=password]")) { e.preventDefault(); $("#login-ok").click(); } });
+/** Run `attempt(login)` and, when the server wants a login, ask for it and run it again. */
+async function withLogin(attempt, login = null) {
+  for (let i = 0; i < 4; i++) {
+    try {
+      return await attempt(login);
+    } catch (e) {
+      const need = loginRequest(e);
+      if (!need) throw e;
+      const got = await askLogin(need);
+      if (!got) throw "A login is needed for this address";
+      login = got;
+    }
+  }
+  throw "The server keeps refusing that login";
+}
+
 // ---------- add dialog ----------
 const dlgAdd = $("#dlg-add");
+let addLogin = null;     // the login typed for this dialog, once the server asked
 let probed = null;       // ProbeInfo for the single checked link
 let addHeaders = null;   // Cookie/Referer/User-Agent from the browser
 
@@ -1106,6 +1182,7 @@ function addError(msg) {
 }
 async function openAdd({ url = "", headers = null, fileName = null, fromBrowser = false } = {}) {
   probed = null;
+  addLogin = null;
   addHeaders = headers;
   $("#add-title").textContent = fromBrowser ? (headers?.length ? "Download from browser" : "Download copied address") : "Add download";
   $("#add-urls").value = url;
@@ -1154,7 +1231,11 @@ async function checkLink() {
   $("#add-check").disabled = true;
   $("#add-check").textContent = "Checking";
   try {
-    probed = await api.probe(urls[0], addHeaders);
+    probed = await withLogin(async (login) => {
+      const info = await api.probe(urls[0], addHeaders, login);
+      addLogin = login;
+      return info;
+    }, addLogin);
     $("#add-name").value = probed.fileName;
     $("#add-dir").value = probed.suggestedDir;
     $("#add-meta").textContent =
@@ -1276,7 +1357,8 @@ async function submitAdd(start) {
   const failures = [];
   try {
     if (urls.length === 1 && probed && !probed.torrent) {
-      const d = await api.add(urls[0], $("#add-name").value, $("#add-dir").value, start, addHeaders, $("#add-hash").value.trim() || null);
+      const hash = $("#add-hash").value.trim() || null;
+      const d = await withLogin((login) => api.add(urls[0], $("#add-name").value, $("#add-dir").value, start, addHeaders, hash, login), addLogin);
       state.selected = d.id;
     } else {
       for (const u of urls) {
@@ -1285,10 +1367,11 @@ async function submitAdd(start) {
           continue;
         }
         try {
-          const d = await api.add(u, null, null, start, addHeaders);
+          // a login typed for one address is kept by the engine for the rest of that server's addresses
+          const d = await withLogin((login) => api.add(u, null, null, start, addHeaders, null, login));
           state.selected = d.id;
         } catch (e) {
-          failures.push({ u, e });
+          failures.push({ u, e: String(e).split("\u001f")[0] });
         }
       }
     }
@@ -1483,6 +1566,7 @@ function fillSettings(s) {
   renderMagnetState();
   fillCategories(s);
   fillBandwidth(s);
+  fillProxy(s);
   renderTorrentDir();
   $("#s-error").classList.add("hidden");
 }
@@ -1567,6 +1651,66 @@ dlgSet.addEventListener("close", () => {
   const s = state.settings;
   if (s) applyLook(s.theme, s.accent);
 });
+
+// ---------- settings: proxy and saved logins ----------
+const PROXY_NOTES = {
+  none: "Downloads go straight out, whatever Windows is set to.",
+  system: "Uses the proxy Windows is set to use (Settings, Network and internet, Proxy). If it has none, downloads go straight out.",
+  manual: "Uses the proxy below for every download, address check and update check.",
+};
+let proxyMode = "system";
+function showProxyMode(mode) {
+  proxyMode = mode;
+  for (const b of $$("#px-mode button")) b.setAttribute("aria-checked", String(b.dataset.value === mode));
+  $("#px-manual").classList.toggle("hidden", mode !== "manual");
+  setText($("#px-note"), PROXY_NOTES[mode] ?? "");
+}
+$("#px-mode").addEventListener("click", (e) => {
+  const b = e.target.closest("button");
+  if (b) showProxyMode(b.dataset.value);
+});
+function fillProxy(s) {
+  const p = s.proxy ?? {};
+  showProxyMode(p.mode || "system");
+  $("#px-kind").value = p.kind || "http";
+  $("#px-host").value = p.host || "";
+  $("#px-port").value = p.port || "";
+  $("#px-user").value = p.username || "";
+  $("#px-pass").value = "";
+  $("#px-pass").placeholder = p.passwordSet ? "Saved. Type to change it" : "";
+  setText($("#px-pass-note"), p.passwordSet
+    ? "The password is stored encrypted by Windows. Clear the user name to forget it."
+    : "The password is stored encrypted by Windows, never in the settings file.");
+}
+function collectProxy() {
+  return {
+    mode: proxyMode,
+    kind: $("#px-kind").value,
+    host: $("#px-host").value.trim(),
+    port: Math.max(0, Math.min(65535, Math.floor(Number($("#px-port").value) || 0))),
+    username: $("#px-user").value.trim(),
+    password: $("#px-pass").value, // empty keeps the saved one
+  };
+}
+async function renderLogins() {
+  const list = (await guard(api.listLogins())) ?? [];
+  const box = $("#logins");
+  box.replaceChildren(...list.map((l) => {
+    const row = document.createElement("div");
+    row.className = "login-row";
+    row.innerHTML = `<span class="mono"></span><span class="who"></span><button type="button" class="btn ghost small-btn" title="Forget this login">${icon("trash")}Forget</button>`;
+    row.querySelector(".mono").textContent = l.host;
+    row.querySelector(".mono").title = l.host;
+    row.querySelector(".who").textContent = l.user;
+    row.querySelector("button").onclick = async () => {
+      await guard(api.forgetLogin(l.host));
+      toast(`Forgot the login for ${l.host}`);
+      renderLogins();
+    };
+    return row;
+  }));
+  $("#logins-empty").classList.toggle("hidden", list.length > 0);
+}
 
 // ---------- settings: speed schedule ----------
 const bwRules = $("#bw-rules");
@@ -1736,6 +1880,7 @@ function showSection(name) {
   $$("#set-nav [data-sec]").forEach((a) => a.classList.toggle("active", a.dataset.sec === name));
   $$(".set-sec").forEach((sec) => sec.classList.toggle("hidden", sec.dataset.sec !== name));
   if (name === "extension") Ext.show();
+  if (name === "network") renderLogins();
 }
 $$("#set-nav [data-sec]").forEach((a) => (a.onclick = () => showSection(a.dataset.sec)));
 const isFullPath = (p) => /^[a-z]:[\\/]/i.test(p) || /^\\\\/.test(p);
@@ -1787,6 +1932,7 @@ $("#s-save").onclick = async () => {
       accent: look.accent,
       categories: collectCategories(),
       bandwidth: collectBandwidth(),
+      proxy: collectProxy(),
       generalFolder: $("#s-general-folder").value.trim(),
       torrentFolder: $("#s-torrent-folder").value.trim(),
     });

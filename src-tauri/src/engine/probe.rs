@@ -1,6 +1,7 @@
 use reqwest::header::{CONTENT_DISPOSITION, CONTENT_RANGE, CONTENT_TYPE, RANGE};
 use reqwest::{Client, StatusCode, Url};
 
+use super::creds::Login;
 use super::util::{
     category_for, extension_for_mime, filename_from_url, parse_content_disposition,
     parse_content_range, sanitize_filename,
@@ -25,6 +26,9 @@ pub enum ProbeError {
     Status(StatusCode),
     /// The address is not something we can download.
     Invalid(String),
+    /// The server wants a user name and password (HTTP Basic). `rejected`:
+    /// we sent one and it was refused.
+    Login { realm: String, rejected: bool },
 }
 
 impl ProbeError {
@@ -36,7 +40,7 @@ impl ProbeError {
             ProbeError::Status(s) => {
                 s.is_server_error() || *s == StatusCode::TOO_MANY_REQUESTS || *s == StatusCode::REQUEST_TIMEOUT
             }
-            ProbeError::Invalid(_) => false,
+            ProbeError::Invalid(_) | ProbeError::Login { .. } => false,
         }
     }
 }
@@ -46,6 +50,8 @@ impl std::fmt::Display for ProbeError {
         match self {
             ProbeError::Network(m) | ProbeError::Invalid(m) => f.write_str(m),
             ProbeError::Status(s) => write!(f, "Server responded with {s}"),
+            ProbeError::Login { rejected: true, .. } => f.write_str("The server refused that user name or password"),
+            ProbeError::Login { .. } => f.write_str("This address needs a login"),
         }
     }
 }
@@ -57,27 +63,43 @@ pub async fn probe(
     url: &str,
     headers: &[(String, String)],
 ) -> Result<Probe, String> {
-    probe_typed(client, url, headers).await.map_err(|e| e.to_string())
+    probe_typed(client, url, headers, None).await.map_err(|e| e.to_string())
 }
 
-/// `probe`, keeping the kind of failure.
+/// `probe`, keeping the kind of failure, and sending a login when there is one.
 pub async fn probe_typed(
     client: &Client,
     url: &str,
     headers: &[(String, String)],
+    login: Option<&Login>,
 ) -> Result<Probe, ProbeError> {
     let parsed = Url::parse(url.trim()).map_err(|e| ProbeError::Invalid(format!("Invalid URL: {e}")))?;
     if !matches!(parsed.scheme(), "http" | "https") {
         return Err(ProbeError::Invalid("Only http and https links are supported".into()));
     }
 
-    let req = with_headers(client.get(parsed.clone()), headers).header(RANGE, "bytes=0-0");
+    let mut req = with_headers(client.get(parsed.clone()), headers).header(RANGE, "bytes=0-0");
+    if let Some(l) = login {
+        req = req.basic_auth(&l.user, Some(&l.password));
+    }
     let resp = tokio::time::timeout(std::time::Duration::from_secs(30), req.send())
         .await
         .map_err(|_| ProbeError::Network("The server did not answer".to_string()))?
         .map_err(|e| ProbeError::Network(format!("Could not connect: {}", describe(&e))))?;
 
     let status = resp.status();
+    if status == StatusCode::UNAUTHORIZED {
+        // Only HTTP Basic can be answered here
+        let challenge = resp
+            .headers()
+            .get_all(reqwest::header::WWW_AUTHENTICATE)
+            .iter()
+            .filter_map(|v| v.to_str().ok())
+            .find(|v| v.trim_start().to_ascii_lowercase().starts_with("basic"));
+        if let Some(c) = challenge {
+            return Err(ProbeError::Login { realm: realm_of(c), rejected: login.is_some() });
+        }
+    }
     if !status.is_success() {
         return Err(ProbeError::Status(status));
     }
@@ -126,6 +148,17 @@ pub async fn probe_typed(
         content_type,
         category,
     })
+}
+
+/// `Basic realm="Files"` -> `Files`
+fn realm_of(challenge: &str) -> String {
+    let lower = challenge.to_ascii_lowercase();
+    let Some(i) = lower.find("realm=") else { return String::new() };
+    let rest = challenge[i + 6..].trim_start();
+    match rest.strip_prefix('"') {
+        Some(q) => q.split('"').next().unwrap_or("").to_string(),
+        None => rest.split([',', ' ']).next().unwrap_or("").to_string(),
+    }
 }
 
 pub fn describe(e: &reqwest::Error) -> String {

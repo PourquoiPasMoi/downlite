@@ -56,13 +56,10 @@ struct Progress {
     total: u64,
 }
 
-fn client() -> Result<reqwest::Client, String> {
-    reqwest::Client::builder()
-        .user_agent(concat!("downlite/", env!("CARGO_PKG_VERSION")))
-        .connect_timeout(Duration::from_secs(15))
-        .build()
-        .map_err(|e| e.to_string())
-}
+/// The client for the update check and download: its own name, and the
+/// proxy of the settings (handed over by the caller).
+pub const USER_AGENT: &str = concat!("downlite/", env!("CARGO_PKG_VERSION"));
+pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// "v1.2.3" / "1.2.3-beta" -> (1, 2, 3)
 fn parse_version(v: &str) -> Option<(u64, u64, u64)> {
@@ -72,9 +69,9 @@ fn parse_version(v: &str) -> Option<(u64, u64, u64)> {
     Some((it.next()??, it.next().flatten().unwrap_or(0), it.next().flatten().unwrap_or(0)))
 }
 
-pub async fn check() -> Result<UpdateInfo, String> {
+pub async fn check(client: &reqwest::Client) -> Result<UpdateInfo, String> {
     let url = format!("https://api.github.com/repos/{REPO}/releases/latest");
-    let resp = client()?
+    let resp = client
         .get(url)
         .header("Accept", "application/vnd.github+json")
         .timeout(Duration::from_secs(20))
@@ -132,8 +129,8 @@ pub fn cleanup() {
     }
 }
 
-pub async fn install(app: AppHandle) -> Result<(), String> {
-    let info = check().await?;
+pub async fn install(app: AppHandle, client: reqwest::Client) -> Result<(), String> {
+    let info = check(&client).await?;
     if !info.available {
         return Err(format!("You already have the latest version ({})", info.current));
     }
@@ -142,7 +139,7 @@ pub async fn install(app: AppHandle) -> Result<(), String> {
         .ok_or("The latest release has no .exe file attached")?;
     let (exe, new, old) = paths()?;
 
-    let resp = client()?
+    let resp = client
         .get(&url)
         .send()
         .await

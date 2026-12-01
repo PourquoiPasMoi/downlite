@@ -13,6 +13,13 @@ pub fn now_ms() -> u64 {
         .unwrap_or(0)
 }
 
+/// The server of an address as `host:port` (lower case, the port always
+/// there), the key logins are kept under.
+pub fn host_key(url: &str) -> Option<String> {
+    let u = reqwest::Url::parse(url.trim()).ok()?;
+    Some(format!("{}:{}", u.host_str()?.to_ascii_lowercase(), u.port_or_known_default()?))
+}
+
 /// Make a string safe to use as a Windows file name.
 pub fn sanitize_filename(name: &str) -> String {
     let cleaned: String = name

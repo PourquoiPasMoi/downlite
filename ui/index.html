@@ -74,6 +74,8 @@
       <symbol id="i-x" viewBox="0 0 24 24"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></symbol>
       <symbol id="i-sort" viewBox="0 0 24 24"><path d="M12 19V5"/><path d="m5 12 7-7 7 7"/></symbol>
       <symbol id="i-power" viewBox="0 0 24 24"><path d="M12 2v10"/><path d="M18.4 6.6a9 9 0 1 1-12.77.04"/></symbol>
+      <symbol id="i-globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20"/><path d="M2 12h20"/></symbol>
+      <symbol id="i-key" viewBox="0 0 24 24"><path d="m21 2-9.6 9.6"/><circle cx="7.5" cy="15.5" r="5.5"/><path d="m15.5 7.5 3 3L22 7l-3-3"/></symbol>
       <symbol id="i-check" viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5"/></symbol>
       <symbol id="i-download" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><g class="ip-dl"><path d="m7 10 5 5 5-5"/><path d="M12 15V3"/></g></symbol>
     </defs>
@@ -185,6 +187,7 @@
             <button id="d-seed" class="btn ghost hidden"><svg class="i"><use href="#i-upload"/></svg><span class="lbl">Start seeding</span></button>
             <button id="d-open" class="btn ghost" title="Open"><svg class="i"><use href="#i-open"/></svg><span class="lbl">Open</span></button>
             <button id="d-folder" class="btn ghost" title="Show in folder"><svg class="i"><use href="#i-folder"/></svg><span class="lbl">Show in folder</span></button>
+            <button id="d-login" class="btn ghost hidden" title="Enter the user name and password this address asks for"><svg class="i"><use href="#i-key"/></svg><span class="lbl">Log in</span></button>
             <button id="d-url-btn" class="btn ghost" title="Replace an expired link and keep the progress"><svg class="i"><use href="#i-link"/></svg><span class="lbl">Change address</span></button>
           </div>
         </div>
@@ -323,6 +326,24 @@
     </form>
   </dialog>
 
+  <!-- Login: the server asked for a user name and password -->
+  <dialog id="dlg-login">
+    <form method="dialog">
+      <h2>Log in</h2>
+      <p class="muted" id="login-sub"></p>
+      <label>User name <input id="login-user" type="text" autocomplete="username" spellcheck="false" /></label>
+      <label>Password <input id="login-pass" type="password" autocomplete="current-password" /></label>
+      <label class="check"><input type="checkbox" id="login-remember" /> <span>Remember this login for <span class="mono" id="login-host"></span></span></label>
+      <p class="muted small">A remembered login is stored encrypted by Windows, for your account only, and is never part of an export. If you do not remember it, DownLite keeps it until it closes.</p>
+      <div id="login-error" class="error hidden"></div>
+      <div class="actions">
+        <span class="grow"></span>
+        <button type="button" id="login-cancel" class="btn">Cancel</button>
+        <button type="button" id="login-ok" class="btn primary">Log in</button>
+      </div>
+    </form>
+  </dialog>
+
   <!-- Change address -->
   <dialog id="dlg-url">
     <form method="dialog">
@@ -413,6 +434,7 @@
         <h2>Settings</h2>
         <button type="button" data-sec="general" class="active"><svg class="i"><use href="#i-sliders"/></svg><span>General</span></button>
         <button type="button" data-sec="downloads"><svg class="i"><use href="#i-download"/></svg><span>Downloads</span></button>
+        <button type="button" data-sec="network"><svg class="i"><use href="#i-globe"/></svg><span>Network</span></button>
         <button type="button" data-sec="categories"><svg class="i"><use href="#i-tag"/></svg><span>Categories</span></button>
         <button type="button" data-sec="torrents"><svg class="i"><use href="#i-magnet"/></svg><span>Torrents</span></button>
         <button type="button" data-sec="backup"><svg class="i"><use href="#i-package"/></svg><span>Export and import</span></button>
@@ -478,6 +500,45 @@
             </div>
             <p class="muted small">The first range that covers the time decides, and 0 means unlimited. Outside every range the speed limit above applies. A range that ends before it starts runs past midnight; its days are the days it starts on. Torrents follow it too.</p>
           </div>
+        </section>
+
+        <section class="set-sec hidden" data-sec="network">
+          <h3>Network</h3>
+          <p class="muted">The proxy is used for downloads, for checking an address and for looking for updates.</p>
+          <div class="set-group">
+            <div class="set-row">
+              <span>Proxy</span>
+              <div class="seg-ctl" id="px-mode" role="radiogroup" aria-label="Proxy">
+                <button type="button" role="radio" data-value="none" aria-checked="false">None</button>
+                <button type="button" role="radio" data-value="system" aria-checked="false">System</button>
+                <button type="button" role="radio" data-value="manual" aria-checked="false">Manual</button>
+              </div>
+            </div>
+          </div>
+          <p class="muted small" id="px-note"></p>
+          <div id="px-manual" class="hidden">
+            <div class="fields px-fields">
+              <label>Type
+                <select id="px-kind">
+                  <option value="http">HTTP</option>
+                  <option value="https">HTTPS</option>
+                  <option value="socks5">SOCKS5</option>
+                </select>
+              </label>
+              <label>Address <input id="px-host" type="text" spellcheck="false" autocomplete="off" placeholder="proxy.example.com" /></label>
+              <label>Port <input id="px-port" type="number" min="1" max="65535" placeholder="8080" /></label>
+            </div>
+            <div class="fields">
+              <label>User name, if it asks for one <input id="px-user" type="text" spellcheck="false" autocomplete="off" /></label>
+              <label>Password <input id="px-pass" type="password" autocomplete="new-password" /></label>
+            </div>
+            <p class="muted small" id="px-pass-note"></p>
+          </div>
+          <p class="callout"><strong>Torrents do not use the proxy.</strong> Their connections to other people, to trackers and to the DHT go out directly, so a proxy set here does not hide your address from a torrent. Use a VPN for that.</p>
+          <h3 class="sub">Saved logins</h3>
+          <p class="muted small">Sites you asked DownLite to remember a login for. The passwords are encrypted by Windows for your account only, and never go into the settings file or an export.</p>
+          <div class="logins" id="logins"></div>
+          <p class="muted small" id="logins-empty">Nothing is remembered yet. When a site asks for a user name and password, you can choose to remember it.</p>
         </section>
 
         <section class="set-sec hidden" data-sec="categories">

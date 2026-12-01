@@ -81,6 +81,10 @@ pub struct DownloadRecord {
     /// and the global limit applies.
     #[serde(default)]
     pub speed_limit_kbps: u64,
+    /// The server (`host:port`) that wants a login for this download. The
+    /// login itself is never stored here, see `creds`.
+    #[serde(default)]
+    pub auth_host: Option<String>,
 }
 
 impl DownloadRecord {
@@ -238,6 +242,55 @@ pub struct Settings {
     pub schedule: Schedule,
     /// Speed limits that change with the time of day.
     pub bandwidth: Bandwidth,
+    pub proxy: ProxySettings,
+}
+
+pub const PROXY_MODES: [&str; 3] = ["none", "system", "manual"];
+pub const PROXY_KINDS: [&str; 3] = ["http", "https", "socks5"];
+
+/// The proxy downloads, address checks and update checks go through.
+/// Torrents do not use it.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ProxySettings {
+    /// none | system | manual
+    pub mode: String,
+    /// http | https | socks5 (manual only)
+    pub kind: String,
+    pub host: String,
+    pub port: u16,
+    pub username: String,
+    /// Only travels from the settings screen to the engine: it is never
+    /// written to the settings file, an export, or sent back to the screen.
+    #[serde(skip_serializing)]
+    pub password: String,
+    /// A proxy password is stored (encrypted, outside the settings file).
+    pub password_set: bool,
+}
+
+impl Default for ProxySettings {
+    fn default() -> Self {
+        Self {
+            mode: "system".into(),
+            kind: "http".into(),
+            host: String::new(),
+            port: 8080,
+            username: String::new(),
+            password: String::new(),
+            password_set: false,
+        }
+    }
+}
+
+/// A user name and password typed in the login prompt.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LoginInput {
+    pub user: String,
+    pub password: String,
+    /// Keep it (encrypted) for this server, instead of only until the app closes.
+    #[serde(default)]
+    pub remember: bool,
 }
 
 /// Time ranges with their own global speed limit.
@@ -352,6 +405,7 @@ impl Default for Settings {
             accent: "amber".into(),
             schedule: Schedule::default(),
             bandwidth: Bandwidth::default(),
+            proxy: ProxySettings::default(),
         }
     }
 }
@@ -388,6 +442,19 @@ mod tests {
         assert!(s.schedule.enabled && s.schedule.stop_time == "07:00");
         assert!(!s.resume_on_start && s.auto_reconnect);
         assert!(!s.bandwidth.enabled && s.bandwidth.rules.is_empty());
+        assert_eq!((s.proxy.mode.as_str(), s.proxy.kind.as_str(), s.proxy.port), ("system", "http", 8080));
+    }
+
+    #[test]
+    fn the_proxy_password_is_never_written() {
+        let mut s = Settings::default();
+        s.proxy.password = "hunter2-secret".into();
+        s.proxy.username = "bob".into();
+        let json = serde_json::to_string(&s).unwrap();
+        assert!(!json.contains("hunter2-secret") && !json.contains("\"password\""));
+        // ...but it can still be read from what the settings screen sends
+        let back: Settings = serde_json::from_str(r#"{"proxy":{"mode":"manual","password":"pw"}}"#).unwrap();
+        assert_eq!((back.proxy.mode.as_str(), back.proxy.password.as_str()), ("manual", "pw"));
     }
 
     fn rule(days: [bool; 7], start: &str, end: &str, limit: u64) -> BandwidthRule {

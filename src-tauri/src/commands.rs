@@ -6,7 +6,7 @@ use tauri::{AppHandle, State};
 use tauri_plugin_opener::OpenerExt;
 
 use crate::engine::manager::{AddOptions, ChecksumState};
-use crate::engine::model::{DownloadView, ProbeInfo, Settings};
+use crate::engine::model::{DownloadView, LoginInput, ProbeInfo, Settings};
 use crate::engine::DownloadManager;
 use crate::torrent::{TorrentHub, TorrentView};
 
@@ -22,8 +22,9 @@ pub async fn probe_url(
     mgr: Mgr<'_>,
     url: String,
     headers: Option<Vec<(String, String)>>,
+    login: Option<LoginInput>,
 ) -> Result<ProbeInfo, String> {
-    mgr.probe_url(&url, &headers.unwrap_or_default()).await
+    mgr.probe_url(&url, &headers.unwrap_or_default(), login.as_ref()).await
 }
 
 #[tauri::command]
@@ -35,9 +36,10 @@ pub async fn add_download(
     start: Option<bool>,
     headers: Option<Vec<(String, String)>>,
     expected_hash: Option<String>,
+    login: Option<LoginInput>,
 ) -> Result<DownloadView, String> {
     let mgr: Arc<DownloadManager> = mgr.inner().clone();
-    let opts = AddOptions { expected_hash };
+    let opts = AddOptions { expected_hash, login };
     mgr.add_with(url, file_name, save_dir, start.unwrap_or(true), headers.unwrap_or_default(), opts)
         .await
 }
@@ -107,6 +109,33 @@ pub fn set_download_limit(mgr: Mgr<'_>, id: String, kbps: u64) -> Result<(), Str
         return Err("Torrents follow the global speed limit".into());
     }
     mgr.set_download_limit(&id, kbps)
+}
+
+/// Give a download the login its server asked for, and start it again.
+#[tauri::command]
+pub fn set_download_login(mgr: Mgr<'_>, id: String, login: LoginInput) -> Result<(), String> {
+    if is_torrent(&id) {
+        return Err("Torrents do not log in to a server".into());
+    }
+    mgr.inner().set_download_login(&id, &login)
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SavedLogin {
+    pub host: String,
+    pub user: String,
+}
+
+/// Servers whose login is remembered (no passwords).
+#[tauri::command]
+pub fn list_logins(mgr: Mgr<'_>) -> Vec<SavedLogin> {
+    mgr.saved_logins().into_iter().map(|(host, user)| SavedLogin { host, user }).collect()
+}
+
+#[tauri::command]
+pub fn forget_login(mgr: Mgr<'_>, host: String) {
+    mgr.forget_login(&host);
 }
 
 #[tauri::command]
@@ -282,13 +311,15 @@ pub fn app_version() -> &'static str {
 }
 
 #[tauri::command]
-pub async fn check_update() -> Result<crate::updater::UpdateInfo, String> {
-    crate::updater::check().await
+pub async fn check_update(mgr: Mgr<'_>) -> Result<crate::updater::UpdateInfo, String> {
+    let client = mgr.updater_client(crate::updater::USER_AGENT, crate::updater::CONNECT_TIMEOUT)?;
+    crate::updater::check(&client).await
 }
 
 #[tauri::command]
-pub async fn install_update(app: AppHandle) -> Result<(), String> {
-    crate::updater::install(app).await
+pub async fn install_update(app: AppHandle, mgr: Mgr<'_>) -> Result<(), String> {
+    let client = mgr.updater_client(crate::updater::USER_AGENT, crate::updater::CONNECT_TIMEOUT)?;
+    crate::updater::install(app, client).await
 }
 
 #[tauri::command]

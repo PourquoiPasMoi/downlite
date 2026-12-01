@@ -298,11 +298,13 @@ pub(crate) fn on_external_download(app: &AppHandle, dl: bridge::ExternalDownload
         tauri::async_runtime::spawn(async move {
             let headers = dl.headers();
             if let Err(e) = mgr.add(dl.url.clone(), dl.file_name.clone(), None, true, headers).await {
+                // an error that asks for a login carries extra parts after this mark
+                let why = e.split(engine::manager::LOGIN_MARK).next().unwrap_or(&e).to_string();
                 let _ = app
                     .notification()
                     .builder()
                     .title("Could not add download")
-                    .body(format!("{}\n{e}", dl.url))
+                    .body(format!("{}\n{why}", dl.url))
                     .show();
             }
         });
@@ -457,6 +459,9 @@ pub fn run() {
             commands::verify_checksum,
             commands::cancel_checksum,
             commands::set_download_limit,
+            commands::set_download_login,
+            commands::list_logins,
+            commands::forget_login,
             commands::checksum_state,
             commands::get_finish_action,
             commands::set_finish_action,

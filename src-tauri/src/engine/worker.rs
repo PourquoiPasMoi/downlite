@@ -73,6 +73,8 @@ struct Ctx {
     job: Arc<Job>,
     url: String,
     headers: Vec<(String, String)>,
+    /// The server this download needs a login for, if any.
+    auth_host: Option<String>,
     part: PathBuf,
     token: CancellationToken,
 }
@@ -83,9 +85,9 @@ pub(crate) async fn execute(
     token: &CancellationToken,
     connections: usize,
 ) -> Result<(), RunError> {
-    let (url, headers, part, save_dir, total, resumable) = {
+    let (url, headers, part, save_dir, total, resumable, auth_host) = {
         let r = job.rec.lock().unwrap();
-        (r.url.clone(), r.headers.clone(), r.part_path(), r.save_dir.clone(), r.total_size, r.resumable)
+        (r.url.clone(), r.headers.clone(), r.part_path(), r.save_dir.clone(), r.total_size, r.resumable, r.auth_host.clone())
     };
     tokio::fs::create_dir_all(&save_dir)
         .await
@@ -96,6 +98,7 @@ pub(crate) async fn execute(
         job: job.clone(),
         url,
         headers,
+        auth_host,
         part,
         token: token.child_token(),
     });
@@ -363,7 +366,12 @@ async fn single_attempt(ctx: &Ctx, total: Option<u64>) -> Result<(), FetchError>
 
 impl Ctx {
     fn request(&self) -> reqwest::RequestBuilder {
-        super::probe::with_headers(self.mgr.client.get(&self.url), &self.headers)
+        let req = super::probe::with_headers(self.mgr.client().get(&self.url), &self.headers);
+        // A server that wants a login gets it with every request.
+        match self.auth_host.as_deref().and_then(|k| self.mgr.login_for(k)) {
+            Some(l) => req.basic_auth(l.user, Some(l.password)),
+            None => req,
+        }
     }
 }
 
@@ -378,6 +386,9 @@ async fn send(ctx: &Ctx, req: reqwest::RequestBuilder) -> Result<Response, Fetch
 }
 
 fn status_error(status: StatusCode) -> FetchError {
+    if status == StatusCode::UNAUTHORIZED {
+        return FetchError::Fatal("Login required: the server wants a user name and password (press Log in)".into());
+    }
     let msg = format!("Server responded with {status}");
     if status.is_server_error()
         || status == StatusCode::TOO_MANY_REQUESTS

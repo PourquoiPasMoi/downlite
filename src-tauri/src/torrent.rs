@@ -292,7 +292,7 @@ impl TorrentHub {
     }
 
     async fn fetch(&self, url: &str) -> Result<Vec<u8>, String> {
-        let client = self.app.state::<Arc<DownloadManager>>().client.clone();
+        let client = self.app.state::<Arc<DownloadManager>>().client();
         let resp = client.get(url).send().await.map_err(|e| format!("Could not get the .torrent file: {e}"))?;
         if !resp.status().is_success() {
             return Err(format!("Could not get the .torrent file: {}", resp.status()));
