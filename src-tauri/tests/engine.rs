@@ -234,6 +234,12 @@ async fn checksums_manual_and_expected() {
         .unwrap();
     let done2 = wait_for(&mgr, &d2.id, 30, |d| d.status == Status::Completed && d.hash_ok.is_some()).await;
     assert_eq!(done2.hash_ok, Some(false));
+    // (the host hears about it a moment after the verdict is stored)
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while spy.mismatches.lock().unwrap().is_empty() {
+        assert!(Instant::now() < deadline, "no mismatch warning");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
     assert_eq!(spy.mismatches.lock().unwrap().as_slice(), ["bad.bin".to_string()]);
 
     // The expected value survives a restart of the app.
@@ -650,10 +656,17 @@ async fn a_download_found_running_in_the_file_is_resumed_after_a_crash() {
     let d = mgr.add(url, Some("crash.bin".into()), None, true, vec![]).await.unwrap();
     wait_for(&mgr, &d.id, 20, |d| d.downloaded > 512 * 1024).await;
     mgr.save_records(); // as the ticker does, while it runs
+    let saved = std::fs::read(dir.join("data").join("downloads.json")).unwrap();
+    assert!(String::from_utf8_lossy(&saved).contains("\"downloading\"") || String::from_utf8_lossy(&saved).contains("\"connecting\""));
+    // the "crash": the process is gone, and the file is what it was
+    mgr.pause_all();
+    wait_status(&mgr, &d.id, 20, Status::Paused).await;
+    tokio::time::sleep(Duration::from_millis(700)).await; // the stopped download saves itself as it ends
+    drop(mgr);
+    std::fs::write(dir.join("data").join("downloads.json"), saved).unwrap();
     let again = quick_manager(&dir);
     again.start_resumed();
     wait_status(&again, &d.id, 60, Status::Completed).await;
-    drop(mgr);
 }
 
 // ------------------------------------------------------------------ speed limits
