@@ -79,7 +79,26 @@ async function showMedia() {
   const res = await chrome.runtime.sendMessage({ type: "list", tabId: tab.id });
   const items = res?.items || [];
   if (!items.length) {
-    list.append(node("div", "empty", "No video or audio found on this page yet. Press play on the video, then open this window again."));
+    // Nothing to list (YouTube and sites that feed the player in pieces):
+    // DownLite can still take the page and let yt-dlp find the video.
+    const box = node("div", "item");
+    const head = node("div", "grow");
+    head.append(node("div", "title", tab.title || tab.url), node("div", "meta", "The video on this page, found by yt-dlp in DownLite"));
+    const btn = node("button", "primary", "Download with DownLite");
+    const msg = node("div", "note");
+    msg.hidden = true;
+    btn.onclick = async () => {
+      btn.disabled = true;
+      btn.textContent = "Sending";
+      const res = await chrome.runtime.sendMessage({ type: "video", tabId: tab.id, src: "", pageUrl: tab.url, title: tab.title });
+      btn.textContent = res?.ok ? "Sent to DownLite" : "Download with DownLite";
+      msg.textContent = res?.ok ? "Carry on in the DownLite window" : res?.error || "Could not reach DownLite";
+      msg.className = res?.ok ? "note" : "note bad";
+      msg.hidden = false;
+      setTimeout(() => { btn.textContent = "Download with DownLite"; btn.disabled = false; }, 2500);
+    };
+    box.append(head, btn, msg);
+    list.append(box);
     return;
   }
   for (const x of items) list.append(itemEl(tab, x));

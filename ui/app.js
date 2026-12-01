@@ -1216,6 +1216,7 @@ async function openAdd({ url = "", headers = null, fileName = null, fromBrowser 
   addKind = kind;
   addTitle = title;
   resetStream();
+  $("#add-yt-setup").classList.add("hidden");
   $("#add-title").textContent = fromBrowser ? (headers?.length ? "Download from browser" : "Download copied address") : "Add download";
   $("#add-urls").value = url;
   $("#add-urls").rows = urlsFromBox().length > 3 ? 6 : 3;
@@ -1236,7 +1237,10 @@ async function openAdd({ url = "", headers = null, fileName = null, fromBrowser 
     // only yt-dlp can put it together.
     $("#add-title").textContent = title ? "Video from browser" : "Download from browser";
     if (state.settings?.ytdlp?.enabled) $("#add-ytdlp-btn").click();
-    else addError("This site plays its videos in pieces, so DownLite needs yt-dlp to save them. Turn it on in Settings → Videos, then try again.");
+    else {
+      addError("This site plays its videos in pieces, so DownLite saves them with yt-dlp, a free tool. One click sets it up.");
+      $("#add-yt-setup").classList.remove("hidden");
+    }
     return;
   }
   if (urlsFromBox().length === 1) {
@@ -1249,6 +1253,7 @@ $("#btn-add").onclick = () => openAdd();
 $("#btn-add-empty").onclick = () => openAdd();
 $("#add-cancel").onclick = () => dlgAdd.close();
 $("#add-urls").addEventListener("input", () => {
+  $("#add-yt-setup").classList.add("hidden");
   probed = null;
   addKind = null;
   addTitle = null;
@@ -1363,6 +1368,40 @@ function ytExt() {
 $("#add-ytformat").addEventListener("change", () => {
   const ext = ytExt();
   if (ext) $("#add-name").value = $("#add-name").value.replace(/\.[A-Za-z0-9]{2,5}$/, "") + "." + ext;
+});
+// One click from the Add window: download yt-dlp when it is missing, switch
+// it on, then ask it for the video.
+let ytSetupBusy = false;
+$("#add-yt-setup").onclick = async () => {
+  const b = $("#add-yt-setup");
+  const label = b.querySelector("span");
+  b.disabled = true;
+  ytSetupBusy = true;
+  addError("");
+  try {
+    const cur = state.settings?.ytdlp?.path || "";
+    const st = await api.ytdlpStatus(cur);
+    let path = cur;
+    if (!st?.found) {
+      label.textContent = "Downloading yt-dlp";
+      path = await api.ytdlpInstall();
+    }
+    state.settings = await api.saveSettings({ ...state.settings, ytdlp: { ...(state.settings?.ytdlp ?? {}), enabled: true, path } });
+    b.classList.add("hidden");
+    syncYtButton();
+    $("#add-ytdlp-btn").click();
+  } catch (e) {
+    addError(String(e));
+  } finally {
+    ytSetupBusy = false;
+    b.disabled = false;
+    label.textContent = "Set up yt-dlp and get the video";
+  }
+};
+listen("ytdlp:progress", (e) => {
+  if (!ytSetupBusy) return;
+  const { done, total } = e.payload;
+  $("#add-yt-setup span").textContent = total ? `Downloading yt-dlp ${fmtBytes(done)} of ${fmtBytes(total)}` : `Downloading yt-dlp ${fmtBytes(done)}`;
 });
 $("#add-ytdlp-btn").onclick = async () => {
   const b = $("#add-ytdlp-btn");

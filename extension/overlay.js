@@ -142,9 +142,20 @@
     idle = setTimeout(() => { if (!status) hide(); }, IDLE_MS);
   });
 
-  // Nothing we receive may reach the player (a click there would pause it).
-  for (const type of ["pointerdown", "pointerup", "mousedown", "mouseup", "click", "dblclick", "contextmenu", "touchstart", "touchend"]) {
-    host.addEventListener(type, (e) => { e.stopPropagation(); if (type !== "contextmenu") e.preventDefault(); }, true);
+  // Our clicks are caught on the window, in the capture phase, before any of
+  // the page's own listeners can swallow them, and they stop there: the page
+  // and its player never see them (a click on a player would pause it).
+  // Outside a closed shadow root every event from inside it has the host as
+  // its target. (An earlier version stopped them on the host itself, in the
+  // capture phase, which also kept them from the button: clicks did nothing.)
+  const ours = (e) => e.target === host || (e.composedPath && e.composedPath().includes(host));
+  for (const type of ["pointerdown", "pointerup", "mousedown", "mouseup", "click", "auxclick", "dblclick", "touchstart", "touchend"]) {
+    window.addEventListener(type, (e) => {
+      if (!ours(e)) return;
+      e.stopImmediatePropagation();
+      e.preventDefault();
+      if (type === "click" && e.button === 0) send();
+    }, true);
   }
 
   function setStatus(s, text, ms) {
@@ -159,7 +170,7 @@
     }, ms);
   }
 
-  btn.addEventListener("click", async () => {
+  async function send() {
     if (status === "busy" || !video) return;
     setStatus("busy", "Sending to DownLite");
     try {
@@ -174,5 +185,5 @@
     } catch {
       setStatus("bad", "Reload this page: the extension was updated", 4200);
     }
-  });
+  }
 })();

@@ -287,7 +287,12 @@ chrome.runtime.onMessage.addListener((msg, _sender, reply) => {
     return true;
   }
   if (msg?.type === "video") {
-    sendVideo({ tab: _sender.tab, src: msg.src, pageUrl: msg.pageUrl, title: msg.title }).then(reply, () => reply({ ok: false }));
+    (async () => {
+      // from the player button the sender is the tab; from the popup, the tab is named
+      let tab = _sender.tab;
+      if (!tab && msg.tabId !== undefined) { try { tab = await chrome.tabs.get(msg.tabId); } catch { /* closed */ } }
+      return sendVideo({ tab, src: msg.src, pageUrl: msg.pageUrl || tab?.url, title: msg.title });
+    })().then(reply, () => reply({ ok: false, error: "Could not reach DownLite" }));
     return true;
   }
   if (msg?.type === "send") {
