@@ -211,11 +211,11 @@
               <span>Checksum</span>
               <span class="cs-tools">
                 <button type="button" class="btn ghost small-btn" id="cs-run" title="Calculate SHA-256, SHA-1 and MD5 of the file"><svg class="i"><use href="#i-done"/></svg>Calculate</button>
-                <button type="button" class="btn ghost small-btn hidden" id="cs-cancel" title="Stop calculating"><svg class="i"><use href="#i-x"/></svg>Cancel</button>
+                <button type="button" class="btn ghost small-btn" id="cs-cancel" style="display:none" title="Stop calculating"><svg class="i"><use href="#i-x"/></svg>Cancel</button>
               </span>
             </div>
-            <div class="cs-bar hidden" id="cs-bar"><div class="bar"><div class="fill" id="cs-fill"></div></div><span class="mono" id="cs-pct"></span></div>
-            <div class="cs-list hidden" id="cs-list">
+            <div class="cs-bar" id="cs-bar" style="display:none"><div class="bar"><div class="fill" id="cs-fill"></div></div><span class="mono" id="cs-pct"></span></div>
+            <div class="cs-list" id="cs-list" style="display:none">
               <div class="cs-row" data-h="sha256"><span class="cs-name">SHA-256</span><span class="cs-val mono"></span><button type="button" class="btn ghost small-btn cs-copy" title="Copy SHA-256" aria-label="Copy SHA-256"><svg class="i"><use href="#i-copy"/></svg></button></div>
               <div class="cs-row" data-h="sha1"><span class="cs-name">SHA-1</span><span class="cs-val mono"></span><button type="button" class="btn ghost small-btn cs-copy" title="Copy SHA-1" aria-label="Copy SHA-1"><svg class="i"><use href="#i-copy"/></svg></button></div>
               <div class="cs-row" data-h="md5"><span class="cs-name">MD5</span><span class="cs-val mono"></span><button type="button" class="btn ghost small-btn cs-copy" title="Copy MD5" aria-label="Copy MD5"><svg class="i"><use href="#i-copy"/></svg></button></div>

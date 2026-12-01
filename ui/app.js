@@ -590,6 +590,12 @@ const Checksum = (() => {
           ? { text: `Matches the file (${NAMES[exp.algo]})`, cls: "ok", hit: exp.algo }
           : { text: `Does not match the file (${NAMES[exp.algo]})`, cls: "bad", hit: null };
       }
+      // the value given when adding was already checked when the download finished
+      if (self.hashOk != null && self.expectedHex === exp.hex) {
+        return self.hashOk
+          ? { text: `Matches the file (${NAMES[exp.algo]}), checked when the download finished`, cls: "ok", hit: null }
+          : { text: `Does not match the file (${NAMES[exp.algo]}), checked when the download finished`, cls: "bad", hit: null };
+      }
       return { text: self.st?.running ? "Comparing when the calculation is done" : "Press Calculate to compare", cls: "", hit: null };
     }
     if (self.checking) return { text: "Checking the checksum you gave when adding", cls: "", hit: null };
@@ -639,6 +645,7 @@ const Checksum = (() => {
       load(d.id);
     }
     self.hashOk = d.hashOk;
+    self.expectedHex = d.expectedHash || "";
     self.checking = d.hashChecking;
     paint();
   };
