@@ -7,14 +7,9 @@ const api = {
   probe: (url, headers, login) => invoke("probe_url", { url, headers, login }),
   inspectStream: (url, headers, login) => invoke("inspect_stream", { url, headers, login }),
   addStream: (request) => invoke("add_stream", { request }),
-  ytdlpStatus: (path) => invoke("ytdlp_status", { path }),
-  ytdlpPick: () => invoke("ytdlp_pick"),
   pickFolder: (title, start) => invoke("pick_folder", { title, start }),
-  ytdlpRelease: () => invoke("ytdlp_release"),
-  ytdlpInstall: () => invoke("ytdlp_install"),
-  ytdlpCheck: (path) => invoke("ytdlp_check", { path }),
-  ytdlpFormats: (url, headers) => invoke("ytdlp_formats", { url, headers }),
-  addYtdlp: (request) => invoke("add_ytdlp", { request }),
+  videoInfo: (url, headers, kind, title) => invoke("video_info", { url, headers, kind, title }),
+  addVideo: (request) => invoke("add_video", { request }),
   add: (url, fileName, saveDir, start, headers, expectedHash, login) =>
     invoke("add_download", { url, fileName, saveDir, start, headers, expectedHash, login }),
   setLogin: (id, login) => invoke("set_download_login", { id, login }),
@@ -69,8 +64,7 @@ const api = {
 // "finish:changed" (the when-everything-finishes choice) and "power:changed"
 // (a sleep or shut down is counting down),
 // "external:add" (from the browser, the clipboard or a second launch) and
-// "torrent:choose" (a torrent with several files was added: pick the files),
-// "ytdlp:progress" (the yt-dlp download from the settings screen).
+// "torrent:choose" (a torrent with several files was added: pick the files).
 
 const $ = (s) => document.querySelector(s);
 const $$ = (s) => [...document.querySelectorAll(s)];
@@ -503,7 +497,6 @@ function renderDetails() {
   setText($("#d-resume-label"), torrent ? "Peers" : "Resume");
   setText($("#d-resume"), torrent
     ? `${d.connections} connected · ${d.seeds} seeds · ${d.peersSeen} found`
-    : d.stream === "ytdlp" ? "Supported: yt-dlp carries on from the part it saved"
     : d.stream ? "Supported: every finished part is kept, so a stopped download carries on from there"
     : d.resumable ? "Supported" : "Not supported, one connection, restarts from zero");
   setShown($("#d-note-label"), !!d.note);
@@ -545,7 +538,6 @@ function renderDetails() {
   const some = torrent && d.filesTotal > n ? `${n} of ${d.filesTotal} files` : `${n} file${n === 1 ? "" : "s"}`;
   setText($("#d-conns"), torrent
     ? `${some}${isActive(d) ? ` · ${d.connections} peers` : ""}`
-    : d.stream === "ytdlp" ? (isActive(d) ? "yt-dlp is downloading" : "yt-dlp")
     : d.stream ? (isActive(d) ? `${d.connections} connections` : "Downloaded in parts")
     : isActive(d) ? `${d.connections} connections · ${n} segments` : `${n} segments`);
   setText($("#d-progress"), total ? `${fmtBytes(d.downloaded)} · ${percent(d).toFixed(1)}%` : fmtBytes(d.downloaded));
@@ -1168,7 +1160,7 @@ let addHeaders = null;   // Cookie/Referer/User-Agent from the browser
 let addKind = null;      // what the browser extension found: hls | dash | media
 let addTitle = null;     // the title of the page it was found on
 let streamInfo = null;   // the qualities of the checked stream address
-let ytInfo = null;       // the formats yt-dlp listed for the checked address
+let videoInfo = null;    // the qualities of the video behind the checked address (YouTube, a page)
 
 function urlsFromBox() {
   return $("#add-urls").value.split(/\s+/).map((s) => s.trim()).filter(Boolean);
@@ -1216,7 +1208,6 @@ async function openAdd({ url = "", headers = null, fileName = null, fromBrowser 
   addKind = kind;
   addTitle = title;
   resetStream();
-  $("#add-yt-setup").classList.add("hidden");
   $("#add-title").textContent = fromBrowser ? (headers?.length ? "Download from browser" : "Download copied address") : "Add download";
   $("#add-urls").value = url;
   $("#add-urls").rows = urlsFromBox().length > 3 ? 6 : 3;
@@ -1231,21 +1222,12 @@ async function openAdd({ url = "", headers = null, fileName = null, fromBrowser 
   }
   if (!dlgAdd.open) dlgAdd.showModal();
   $("#add-urls").focus();
-  syncYtButton();
-  if (kind === "page") {
-    // A video on a page that streams it in pieces (YouTube and the like):
-    // only yt-dlp can put it together.
-    $("#add-title").textContent = title ? "Video from browser" : "Download from browser";
-    if (state.settings?.ytdlp?.enabled) $("#add-ytdlp-btn").click();
-    else {
-      addError("This site plays its videos in pieces, so DownLite saves them with yt-dlp, a free tool. One click sets it up.");
-      $("#add-yt-setup").classList.remove("hidden");
-    }
-    return;
-  }
+  // A video on a page that plays it in pieces (YouTube and the like): the
+  // address is the page, and DownLite lists the qualities of the video on it.
+  if (kind === "page") $("#add-title").textContent = "Video from browser";
   if (urlsFromBox().length === 1) {
     const info = await checkLink();
-    if (info && fileName) $("#add-name").value = fileName;
+    if (info && fileName && !info.video) $("#add-name").value = fileName;
     if (info) $("#add-start").focus();
   }
 }
@@ -1253,16 +1235,14 @@ $("#btn-add").onclick = () => openAdd();
 $("#btn-add-empty").onclick = () => openAdd();
 $("#add-cancel").onclick = () => dlgAdd.close();
 $("#add-urls").addEventListener("input", () => {
-  $("#add-yt-setup").classList.add("hidden");
   probed = null;
   addKind = null;
   addTitle = null;
   resetStream();
   $("#add-info").classList.add("hidden");
-  syncYtButton();
 });
 
-// ---------- streams (HLS, DASH) and yt-dlp in the add dialog ----------
+// ---------- streams (HLS, DASH) and videos on pages in the add dialog ----------
 const isStreamUrl = (s) => /^https?:\/\/[^?#\s]+\.(m3u8|mpd)([?#].*)?$/i.test(s);
 const fileSafe = (s) => String(s ?? "").replace(/[<>:"/\\|?*\u0000-\u001f]/g, "_").replace(/\s+/g, " ").trim();
 function fmtLength(s) {
@@ -1273,10 +1253,10 @@ function fmtLength(s) {
 }
 function resetStream() {
   streamInfo = null;
-  ytInfo = null;
+  videoInfo = null;
   $("#add-stream").classList.add("hidden");
-  $("#add-yt").classList.add("hidden");
-  $("#add-info").classList.remove("stream", "ytdlp");
+  $("#add-video").classList.add("hidden");
+  $("#add-info").classList.remove("stream", "video");
 }
 function showChoice() {
   const c = streamInfo?.choices[$("#add-quality").selectedIndex] ?? streamInfo?.choices[0];
@@ -1333,12 +1313,18 @@ async function checkLink() {
   $("#add-check").textContent = "Checking";
   try {
     if (addKind === "hls" || addKind === "dash" || isStreamUrl(urls[0])) return await checkStream(urls[0]);
+    if (addKind === "page" || isVideoPage(urls[0])) return await checkVideo(urls[0]);
     probed = await withLogin(async (login) => {
       const info = await api.probe(urls[0], addHeaders, login);
       addLogin = login;
       return info;
     }, addLogin);
     if (probed.stream) return await checkStream(urls[0]);
+    if (/^text\/html/i.test(probed.contentType || "")) {
+      // a web page: when there is a video on it, that is what was meant
+      const page = probed;
+      try { return await checkVideo(urls[0]); } catch { probed = page; }
+    }
     $("#add-name").value = probed.fileName;
     $("#add-dir").value = probed.suggestedDir;
     $("#add-meta").textContent =
@@ -1356,86 +1342,48 @@ async function checkLink() {
 }
 $("#add-check").onclick = checkLink;
 
-// yt-dlp: "Get with yt-dlp" appears for one web address when the setting is on.
-function syncYtButton() {
-  const urls = urlsFromBox();
-  const on = !!state.settings?.ytdlp?.enabled && urls.length === 1 && /^https?:\/\//i.test(urls[0]) && !isStreamUrl(urls[0]) && !isTorrentSource(urls[0]);
-  $("#add-ytdlp-btn").classList.toggle("hidden", !on);
+// Videos DownLite reads from a page itself: YouTube, and pages with a stream
+// or a video file in them.
+const isVideoPage = (s) => /^https?:\/\/(?:(?:www|m|music)\.)?(?:youtube\.com\/(?:watch\?|shorts\/|embed\/|live\/)|youtu\.be\/[\w-]{11}|youtube-nocookie\.com\/embed\/)/i.test(s);
+const videoOptionText = (info, o) =>
+  [o.label, o.detail, o.size ? (info.source === "youtube" || info.source === "file" ? "" : "about ") + fmtBytes(o.size) : ""].filter(Boolean).join(" · ");
+function videoExt() {
+  return videoInfo?.options[Math.max(0, $("#add-vquality").selectedIndex)]?.ext ?? "";
 }
-function ytExt() {
-  return ytInfo?.formats[$("#add-ytformat").selectedIndex]?.ext ?? "";
-}
-$("#add-ytformat").addEventListener("change", () => {
-  const ext = ytExt();
+$("#add-vquality").addEventListener("change", () => {
+  const ext = videoExt();
   if (ext) $("#add-name").value = $("#add-name").value.replace(/\.[A-Za-z0-9]{2,5}$/, "") + "." + ext;
 });
-// One click from the Add window: download yt-dlp when it is missing, switch
-// it on, then ask it for the video.
-let ytSetupBusy = false;
-$("#add-yt-setup").onclick = async () => {
-  const b = $("#add-yt-setup");
-  const label = b.querySelector("span");
-  b.disabled = true;
-  ytSetupBusy = true;
-  addError("");
-  try {
-    const cur = state.settings?.ytdlp?.path || "";
-    const st = await api.ytdlpStatus(cur);
-    let path = cur;
-    if (!st?.found) {
-      label.textContent = "Downloading yt-dlp";
-      path = await api.ytdlpInstall();
-    }
-    state.settings = await api.saveSettings({ ...state.settings, ytdlp: { ...(state.settings?.ytdlp ?? {}), enabled: true, path } });
-    b.classList.add("hidden");
-    syncYtButton();
-    $("#add-ytdlp-btn").click();
-  } catch (e) {
-    addError(String(e));
-  } finally {
-    ytSetupBusy = false;
-    b.disabled = false;
-    label.textContent = "Set up yt-dlp and get the video";
-  }
-};
-listen("ytdlp:progress", (e) => {
-  if (!ytSetupBusy) return;
-  const { done, total } = e.payload;
-  $("#add-yt-setup span").textContent = total ? `Downloading yt-dlp ${fmtBytes(done)} of ${fmtBytes(total)}` : `Downloading yt-dlp ${fmtBytes(done)}`;
-});
-$("#add-ytdlp-btn").onclick = async () => {
-  const b = $("#add-ytdlp-btn");
-  const url = urlsFromBox()[0];
-  addError("");
-  b.disabled = true;
-  const label = b.lastChild.textContent;
-  b.lastChild.textContent = "Asking yt-dlp";
-  try {
-    const info = await api.ytdlpFormats(url, addHeaders);
-    resetStream();
-    ytInfo = info;
-    probed = { ytdlp: true };
-    $("#add-ytformat").replaceChildren(...info.formats.map((f) => {
-      const o = document.createElement("option");
-      o.textContent = f.label;
-      return o;
-    }));
-    $("#add-name").value = `${fileSafe(info.title) || "video"}.${info.formats[0].ext}`;
-    $("#add-dir").value = info.suggestedDir;
-    $("#add-meta").textContent = `Found by yt-dlp${info.duration ? ` · ${fmtLength(info.duration)}` : ""}`;
-    setText($("#add-ytnote"), info.ffmpeg
-      ? "ffmpeg was found, so a picture and its sound can be merged into one file."
-      : "ffmpeg was not found, so only formats that are one file are listed: picture and sound together, or sound alone.");
-    $("#add-info").classList.add("ytdlp");
-    $("#add-yt").classList.remove("hidden");
-    $("#add-info").classList.remove("hidden");
-  } catch (e) {
-    addError(String(e));
-  } finally {
-    b.disabled = false;
-    b.lastChild.textContent = label;
-  }
-};
+/** The address is a video page: list the qualities of the video on it. */
+async function checkVideo(url) {
+  const info = await api.videoInfo(url, addHeaders, addKind, addTitle);
+  resetStream();
+  videoInfo = info;
+  probed = { video: true };
+  $("#add-vquality").replaceChildren(...info.options.map((o) => {
+    const el = document.createElement("option");
+    el.textContent = videoOptionText(info, o);
+    return el;
+  }));
+  $("#add-name").value = `${fileSafe(info.title) || "video"}.${info.options[0].ext}`;
+  $("#add-dir").value = info.suggestedDir;
+  const what = info.source === "youtube" ? "YouTube" : info.source === "hls" ? "HLS stream" : info.source === "dash" ? "DASH stream" : "Video file";
+  $("#add-meta").textContent = [info.page ? `${what} found on the page` : what, fmtLength(info.duration)].filter(Boolean).join(" · ");
+  setText($("#add-vnote"), info.source === "youtube"
+    ? "DownLite downloads the picture and the sound over several connections and joins them into one file. No other program is needed."
+    : info.options.some((o) => o.detail === "sound as a second file")
+      ? "This stream keeps its sound apart from the picture. DownLite saves the sound as a second file next to the video."
+      : "");
+  $("#add-info").classList.add("video");
+  $("#add-video").classList.remove("hidden");
+  $("#add-info").classList.remove("hidden");
+  return probed;
+}
+/** A video page among a list of links: its best quality. */
+async function addBestVideo(url, start) {
+  const info = await api.videoInfo(url, addHeaders, null, null);
+  return api.addVideo({ source: info.source, url: info.url, page: info.page, headers: addHeaders ?? [], option: info.options[0].id, fileName: null, saveDir: null, start });
+}
 /** A list of links with stream addresses among them: each stream in its best quality, with its sound. */
 async function addBestStream(url, start) {
   const info = await api.inspectStream(url, addHeaders, null);
@@ -1545,10 +1493,20 @@ async function submitAdd(start) {
   addError("");
   const failures = [];
   try {
-    if (urls.length === 1 && ytInfo && $("#add-info").classList.contains("ytdlp")) {
-      const f = ytInfo.formats[Math.max(0, $("#add-ytformat").selectedIndex)];
-      const d = await api.addYtdlp({ url: urls[0], headers: addHeaders ?? [], formatId: f.id, fileName: $("#add-name").value, saveDir: $("#add-dir").value, start });
-      state.selected = d.id;
+    // A video page is never saved in place of its video: when the qualities
+    // are not listed yet, list them first; when they cannot be, say why.
+    if (urls.length === 1 && !videoInfo && !streamInfo && (addKind === "page" || isVideoPage(urls[0]))) {
+      await checkVideo(urls[0]);
+      return; // the qualities are listed now: the choice is the person's
+    }
+    if (urls.length === 1 && videoInfo) {
+      const o = videoInfo.options[Math.max(0, $("#add-vquality").selectedIndex)];
+      const made = await api.addVideo({
+        source: videoInfo.source, url: videoInfo.url, page: videoInfo.page, headers: addHeaders ?? [],
+        option: o.id, fileName: $("#add-name").value, saveDir: $("#add-dir").value, start,
+      });
+      state.selected = made[0].id;
+      if (made.length > 1) toast("Saved as two files: the video, and its sound next to it");
     } else if (urls.length === 1 && streamInfo) {
       const withAudio = !$("#add-audio-row").classList.contains("hidden") && $("#add-audio").checked;
       const made = await withLogin((login) => api.addStream({
@@ -1569,6 +1527,10 @@ async function submitAdd(start) {
         }
         if (isStreamUrl(u)) {
           try { state.selected = (await addBestStream(u, start))[0].id; } catch (e) { failures.push({ u, e: String(e).split("\u001f")[0] }); }
+          continue;
+        }
+        if (isVideoPage(u)) {
+          try { state.selected = (await addBestVideo(u, start))[0].id; } catch (e) { failures.push({ u, e: String(e) }); }
           continue;
         }
         try {
@@ -1772,7 +1734,6 @@ function fillSettings(s) {
   fillCategories(s);
   fillBandwidth(s);
   fillProxy(s);
-  fillYtdlp(s);
   renderTorrentDir();
   $("#s-error").classList.add("hidden");
 }
@@ -2282,12 +2243,10 @@ $("#s-save").onclick = async () => {
       categories: collectCategories(),
       bandwidth: collectBandwidth(),
       proxy: collectProxy(),
-      ytdlp: collectYtdlp(),
       generalFolder: $("#s-general-folder").value.trim(),
       torrentFolder: $("#s-torrent-folder").value.trim(),
     });
     applyCategories();
-    syncYtButton();
     dlgSet.close();
     toast("Settings saved");
   } catch (e) {
@@ -2296,40 +2255,6 @@ $("#s-save").onclick = async () => {
   }
 };
 
-// ---------- settings: videos (yt-dlp) ----------
-function fillYtdlp(s) {
-  const y = s.ytdlp ?? {};
-  $("#yt-enabled").checked = !!y.enabled;
-  $("#yt-path").value = y.path || "";
-  $("#yt-body").classList.toggle("hidden", !y.enabled);
-  $("#yt-error").classList.add("hidden");
-  resetYtGet();
-  renderYtState();
-}
-function collectYtdlp() {
-  return { enabled: $("#yt-enabled").checked, path: $("#yt-path").value.trim() };
-}
-async function renderYtState() {
-  const st = await guard(api.ytdlpStatus($("#yt-path").value.trim()));
-  if (!st) return;
-  setText($("#yt-state"), st.found
-    ? `Found: ${st.path}`
-    : `Not found: ${st.path}. Choose the file, or download it with the button below.`);
-}
-function ytError(msg) {
-  setText($("#yt-error"), msg || "");
-  $("#yt-error").classList.toggle("hidden", !msg);
-}
-$("#yt-enabled").onchange = () => {
-  $("#yt-body").classList.toggle("hidden", !$("#yt-enabled").checked);
-  ytError("");
-  renderYtState();
-};
-$("#yt-path").addEventListener("change", renderYtState);
-$("#yt-browse").onclick = async () => {
-  const p = await guard(api.ytdlpPick());
-  if (p) { $("#yt-path").value = p; ytError(""); renderYtState(); }
-};
 // Every folder field has a folder button next to it: the Windows "Select
 // folder" dialog, opened at what the field holds now. A plain name (a
 // category folder) is read as a folder inside the download folder.
@@ -2354,68 +2279,6 @@ document.addEventListener("click", async (e) => {
     }
   } finally { btn.disabled = false; }
 });
-$("#yt-check").onclick = async () => {
-  ytError("");
-  const b = $("#yt-check");
-  b.disabled = true;
-  try {
-    const v = await api.ytdlpCheck($("#yt-path").value.trim());
-    toast(`yt-dlp works, version ${v}`);
-  } catch (e) {
-    ytError(String(e));
-  } finally {
-    b.disabled = false;
-  }
-};
-// Downloading yt-dlp takes two presses: the first looks up the size and shows
-// it, the second downloads. Nothing is fetched without the second one.
-let ytArmed = false;
-function resetYtGet() {
-  ytArmed = false;
-  const b = $("#yt-get");
-  b.classList.remove("primary");
-  b.disabled = false;
-  b.querySelector("span").textContent = "Download yt-dlp";
-}
-$("#yt-get").onclick = async () => {
-  const b = $("#yt-get");
-  const label = b.querySelector("span");
-  ytError("");
-  if (!ytArmed) {
-    b.disabled = true;
-    label.textContent = "Looking up the size";
-    try {
-      const r = await api.ytdlpRelease();
-      ytArmed = true;
-      b.classList.add("primary");
-      label.textContent = `Download ${fmtBytes(r.size)} from github.com/yt-dlp (${r.version})`;
-    } catch (e) {
-      ytError(String(e));
-      resetYtGet();
-    } finally {
-      b.disabled = false;
-    }
-    return;
-  }
-  b.disabled = true;
-  label.textContent = "Downloading";
-  try {
-    const path = await api.ytdlpInstall();
-    $("#yt-path").value = path;
-    toast("yt-dlp downloaded. Press Save to use it");
-    renderYtState();
-  } catch (e) {
-    ytError(String(e));
-  } finally {
-    resetYtGet();
-  }
-};
-listen("ytdlp:progress", (e) => {
-  const { done, total } = e.payload;
-  if (!ytArmed) return;
-  $("#yt-get").querySelector("span").textContent = total ? `Downloading ${fmtBytes(done)} of ${fmtBytes(total)}` : `Downloading ${fmtBytes(done)}`;
-});
-
 // ---------- keyboard ----------
 document.addEventListener("keydown", (e) => {
   // Ctrl+F is ours, not the browser's find bar

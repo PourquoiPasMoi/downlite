@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use super::*;
 use crate::engine::model::StreamTask;
 use crate::engine::resolve::{self, Manifest, Track};
-use crate::engine::ytdlp::{self, Release, YtInfo, YtStatus};
+use crate::engine::tube::{self, Found};
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -60,17 +60,65 @@ fn yes() -> bool {
     true
 }
 
+/// One way to save a video, for the quality menus (the Add window, the
+/// button on the browser's player).
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VideoOption {
+    /// Handed back in `VideoRequest::option`.
+    pub id: String,
+    /// "1080p50", "Audio only", "Original quality"
+    pub label: String,
+    /// "MP4", "M4A · 130 kbps", "sound as a second file"
+    pub detail: String,
+    pub height: u32,
+    pub size: Option<u64>,
+    pub ext: String,
+    pub audio_only: bool,
+}
+
+/// What DownLite found behind a video address.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VideoInfo {
+    /// youtube | hls | dash | file
+    pub source: String,
+    /// The address to download from (not always the one that was asked about).
+    pub url: String,
+    /// The page the video was found on, when it was found by reading a page.
+    pub page: Option<String>,
+    pub title: String,
+    pub duration: f64,
+    pub options: Vec<VideoOption>,
+    pub suggested_dir: String,
+}
+
+/// Download one option of a `VideoInfo`.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct YtRequest {
+pub struct VideoRequest {
+    pub source: String,
     pub url: String,
     #[serde(default)]
+    pub page: Option<String>,
+    #[serde(default)]
     pub headers: Vec<(String, String)>,
-    pub format_id: String,
+    pub option: String,
     pub file_name: Option<String>,
     pub save_dir: Option<String>,
     #[serde(default = "yes")]
     pub start: bool,
+}
+
+/// The browser's headers, with the page the video is on as the referrer when none is set.
+fn with_page(headers: &[(String, String)], page: Option<&str>) -> Vec<(String, String)> {
+    let mut h = headers.to_vec();
+    if let Some(p) = page {
+        if !h.iter().any(|(k, _)| k.eq_ignore_ascii_case("referer")) {
+            h.push(("Referer".into(), p.to_string()));
+        }
+    }
+    h
 }
 
 /// File extensions a stream's name may already carry; the right one replaces it.
@@ -85,84 +133,140 @@ fn stem_of(name: &str) -> String {
 }
 
 impl DownloadManager {
-    /// The yt-dlp.exe to use: the one typed, the one in the settings, or the
-    /// copy kept in DownLite's own data folder.
-    pub fn ytdlp_exe(&self, typed: Option<&str>) -> PathBuf {
-        let chosen = typed.map(str::trim).filter(|p| !p.is_empty()).map(str::to_string).unwrap_or_else(|| self.settings().ytdlp.path.trim().to_string());
-        if !chosen.is_empty() {
-            return PathBuf::from(chosen);
-        }
-        self.records_path.parent().map(Path::to_path_buf).unwrap_or_default().join(ytdlp::EXE_NAME)
+    pub(crate) fn tube_host(&self) -> String {
+        self.tube_host.lock().unwrap().clone().unwrap_or_else(|| tube::HOST.to_string())
     }
 
-    pub fn ytdlp_status(&self, typed: Option<&str>) -> YtStatus {
-        let p = self.ytdlp_exe(typed);
-        YtStatus { found: p.is_file(), path: p.to_string_lossy().to_string() }
-    }
-
-    /// Run `yt-dlp --version`.
-    pub async fn ytdlp_check(&self, typed: Option<&str>) -> Result<String, String> {
-        ytdlp::version(&self.ytdlp_exe(typed)).await
-    }
-
-    /// Look up the latest official release: its version and size, so the
-    /// person sees how much would be downloaded. Nothing is downloaded.
-    pub async fn ytdlp_release(&self) -> Result<Release, String> {
-        let api = self.ytdlp_api.lock().unwrap().clone();
-        ytdlp::release(&self.client(), api.as_deref()).await
-    }
-
-    /// Download that release into DownLite's data folder. Only called after
-    /// the person has seen the size and said yes.
-    pub async fn ytdlp_install(&self, progress: impl Fn(u64, u64)) -> Result<String, String> {
-        let rel = self.ytdlp_release().await?;
-        let target = self.records_path.parent().map(Path::to_path_buf).unwrap_or_default().join(ytdlp::EXE_NAME);
-        ytdlp::install(&self.client(), &rel, &target, progress).await?;
-        Ok(target.to_string_lossy().to_string())
-    }
-
-    /// Tests point the release lookup at a local server.
+    /// Tests point the YouTube reader at a local server.
     #[doc(hidden)]
-    pub fn set_ytdlp_api(&self, url: Option<String>) {
-        *self.ytdlp_api.lock().unwrap() = url;
+    pub fn set_tube_host(&self, url: Option<String>) {
+        *self.tube_host.lock().unwrap() = url;
     }
 
-    fn ytdlp_ready(&self) -> Result<PathBuf, String> {
-        if !self.settings().ytdlp.enabled {
-            return Err("yt-dlp is switched off. Turn it on in Settings, Videos".into());
-        }
-        let exe = self.ytdlp_exe(None);
-        if !exe.is_file() {
-            return Err(format!("yt-dlp was not found at {}. Choose it in Settings, Videos", exe.display()));
-        }
-        Ok(exe)
-    }
-
-    fn ytdlp_proxy(&self) -> Option<String> {
-        let p = self.settings().proxy;
-        (p.mode == "manual" && !p.host.is_empty() && p.port != 0 && p.username.is_empty())
-            .then(|| format!("{}://{}:{}", if p.kind == "socks5" { "socks5h" } else { "http" }, p.host, p.port))
-    }
-
-    /// The formats yt-dlp lists for a page: single files only unless ffmpeg is there.
-    pub async fn ytdlp_formats(&self, url: &str, headers: &[(String, String)]) -> Result<YtInfo, String> {
-        let exe = self.ytdlp_ready()?;
+    /// What can be saved from a video address, whatever it is: a YouTube
+    /// page, a stream manifest, a video file, or a page with one of those in
+    /// it. `kind` is what the browser extension already knows (hls, dash,
+    /// media, page), `title` the name of the page the video is on.
+    pub async fn video_info(
+        &self,
+        url: &str,
+        headers: &[(String, String)],
+        kind: Option<&str>,
+        title: Option<&str>,
+    ) -> Result<VideoInfo, String> {
+        let url = url.trim();
         if !(url.starts_with("http://") || url.starts_with("https://")) {
-            return Err("yt-dlp is for web addresses (http or https)".into());
+            return Err("Videos are saved from web addresses (http or https)".into());
         }
-        let (title, duration, formats, ffmpeg) = ytdlp::list_formats(&exe, url.trim(), headers, self.ytdlp_proxy().as_deref()).await?;
-        let (_, dir) = self.resolve(&format!("{}.{}", sanitize_filename(&title), formats[0].ext));
-        Ok(YtInfo { title, duration, formats, ffmpeg, suggested_dir: dir.to_string_lossy().to_string() })
+        let title = title.map(str::trim).filter(|t| !t.is_empty());
+        let manifest = stream_kind(None, "", url);
+        let (source, target, page): (String, String, Option<String>) = if let Some(id) = tube::video_id(url) {
+            ("youtube".into(), id, None)
+        } else if let Some(k) = kind.filter(|k| matches!(*k, "hls" | "dash")).map(str::to_string).or(manifest) {
+            (k, url.to_string(), None)
+        } else if kind == Some("media") {
+            ("file".into(), url.to_string(), None)
+        } else {
+            let f = resolve::fetch_text(self, url, headers, None).await.map_err(|e| match e.msg.as_str() {
+                m if m.contains("far too large") => "DownLite found no video it can save on this page".to_string(),
+                m => m.to_string(),
+            })?;
+            match tube::scan_page(&f.text, &f.url) {
+                Some(Found::YouTube(id)) => ("youtube".into(), id, None),
+                Some(Found::Stream(k, u)) => (k.into(), u, Some(f.url.to_string())),
+                Some(Found::File(u)) => ("file".into(), u, Some(f.url.to_string())),
+                None => return Err("DownLite found no video it can save on this page".into()),
+            }
+        };
+        let headers = with_page(headers, page.as_deref());
+        match source.as_str() {
+            "youtube" => {
+                let v = tube::extract(&self.client(), &self.tube_host(), &target, 0).await.map_err(|e| e.msg)?;
+                let options: Vec<VideoOption> = tube::choices(&v)
+                    .into_iter()
+                    .map(|c| VideoOption { id: c.id, label: c.label, detail: c.detail, height: c.height, size: Some(c.size), ext: c.ext.into(), audio_only: c.audio_only })
+                    .collect();
+                if options.is_empty() {
+                    return Err("YouTube listed no file DownLite can save for this video".into());
+                }
+                let (_, dir) = self.resolve(&format!("{}.{}", sanitize_filename(&v.title), options[0].ext));
+                Ok(VideoInfo { source, url: tube::watch_url(&v.id), page: None, title: v.title, duration: v.duration, options, suggested_dir: dir.to_string_lossy().to_string() })
+            }
+            "file" => {
+                let p = self.probe_url(&target, &headers, None).await.map_err(|e| e.split(LOGIN_MARK).next().unwrap_or("").to_string())?;
+                if p.content_type.as_deref().is_some_and(|c| c.starts_with("text/")) {
+                    return Err("DownLite found no video it can save on this page".into());
+                }
+                let ext = Path::new(&p.file_name).extension().map(|e| e.to_string_lossy().to_lowercase()).filter(|e| MEDIA_EXTS.contains(&e.as_str())).unwrap_or_else(|| "mp4".into());
+                let name = title.map(sanitize_filename).unwrap_or_else(|| stem_of(&p.file_name));
+                Ok(VideoInfo {
+                    source,
+                    url: target,
+                    page,
+                    title: name,
+                    duration: 0.0,
+                    options: vec![VideoOption { id: "0".into(), label: "Original quality".into(), detail: ext.to_uppercase(), height: 0, size: p.total_size, ext, audio_only: false }],
+                    suggested_dir: p.suggested_dir,
+                })
+            }
+            _ => {
+                let s = self.inspect_stream(&target, &headers, None).await.map_err(|e| e.split(LOGIN_MARK).next().unwrap_or("").to_string())?;
+                let options = s
+                    .choices
+                    .iter()
+                    .enumerate()
+                    .map(|(i, c)| VideoOption {
+                        id: i.to_string(),
+                        label: c.label.clone(),
+                        detail: if c.audio.is_some() { "sound as a second file".into() } else { s.video_ext.to_uppercase() },
+                        height: c.height,
+                        size: c.size,
+                        ext: s.video_ext.clone(),
+                        audio_only: false,
+                    })
+                    .collect();
+                Ok(VideoInfo { source, url: target, page, title: title.map(str::to_string).unwrap_or(s.title), duration: s.duration, options, suggested_dir: s.suggested_dir })
+            }
+        }
     }
 
-    /// A page to download with yt-dlp, as a row like any other.
-    pub async fn add_ytdlp(self: &Arc<Self>, req: YtRequest) -> Result<DownloadView, String> {
-        self.ytdlp_ready()?;
-        let info = self.ytdlp_formats(&req.url, &req.headers).await?;
-        let format = info.formats.iter().find(|f| f.id == req.format_id).ok_or("That format is not in the list")?.clone();
-        let stem = req.file_name.as_deref().map(str::trim).filter(|n| !n.is_empty()).map(sanitize_filename).unwrap_or_else(|| sanitize_filename(&info.title));
-        let stem = stem_of(&stem);
-        let name = format!("{stem}.{}", format.ext);
+    /// Download the option that was picked from a `VideoInfo`.
+    pub async fn add_video(self: &Arc<Self>, req: VideoRequest) -> Result<Vec<DownloadView>, String> {
+        let headers = with_page(&req.headers, req.page.as_deref());
+        let named = req.file_name.as_deref().map(str::trim).filter(|n| !n.is_empty()).map(str::to_string);
+        match req.source.as_str() {
+            "youtube" => self.add_youtube(&req, named).await.map(|d| vec![d]),
+            "hls" | "dash" => {
+                let choice = req.option.parse().map_err(|_| "That quality is not in the list".to_string())?;
+                self.add_stream(StreamRequest { url: req.url, headers, choice, with_audio: true, file_name: named, save_dir: req.save_dir, start: req.start, login: None }).await
+            }
+            "file" => {
+                // a name without a file type gets the one the address has
+                let named = match named {
+                    Some(n) if !Path::new(&n).extension().is_some_and(|e| MEDIA_EXTS.contains(&e.to_string_lossy().to_lowercase().as_str())) => {
+                        let ext = reqwest::Url::parse(&req.url).ok().and_then(|u| Path::new(u.path()).extension().map(|e| e.to_string_lossy().to_lowercase()));
+                        Some(match ext {
+                            Some(e) if MEDIA_EXTS.contains(&e.as_str()) => format!("{n}.{e}"),
+                            _ => n,
+                        })
+                    }
+                    n => n,
+                };
+                self.add(req.url, named, req.save_dir, req.start, headers).await.map(|d| vec![d])
+            }
+            _ => Err("DownLite does not know this kind of video".into()),
+        }
+    }
+
+    /// A YouTube video as a row like any other: its parts are downloaded over
+    /// several connections, then picture and sound are joined into one file.
+    async fn add_youtube(self: &Arc<Self>, req: &VideoRequest, named: Option<String>) -> Result<DownloadView, String> {
+        let id = tube::video_id(&req.url).ok_or("This is not the address of a YouTube video")?;
+        let v = tube::extract(&self.client(), &self.tube_host(), &id, 0).await.map_err(|e| e.msg)?;
+        let choice = tube::choices(&v).into_iter().find(|c| c.id == req.option).ok_or("That quality is not in the list")?;
+        let t = tube::tracks(&v, &choice.id)?;
+        let stem = stem_of(&named.map(|n| sanitize_filename(&n)).unwrap_or_else(|| sanitize_filename(&v.title)));
+        let name = format!("{stem}.{}", choice.ext);
         let (category, default_dir) = self.resolve(&name);
         let dir = req.save_dir.as_deref().map(str::trim).filter(|d| !d.is_empty()).map(PathBuf::from).unwrap_or(default_dir);
         let job = {
@@ -177,11 +281,12 @@ impl DownloadManager {
             let name = unique_name(&dir, &name, &taken);
             let rec = DownloadRecord {
                 id: uuid::Uuid::new_v4().to_string(),
-                url: req.url.trim().to_string(),
-                headers: req.headers.clone(),
+                url: tube::watch_url(&id),
+                // YouTube's file servers want none of the browser's headers
+                headers: Vec::new(),
                 file_name: name,
                 save_dir: dir.to_string_lossy().to_string(),
-                total_size: format.size,
+                total_size: Some(t.total),
                 resumable: true,
                 segments: Vec::new(),
                 status: if req.start { Status::Queued } else { Status::Paused },
@@ -195,14 +300,19 @@ impl DownloadManager {
                 speed_limit_kbps: 0,
                 auth_host: None,
                 stream: Some(StreamTask {
-                    kind: "ytdlp".into(),
-                    source: format.id.clone(),
+                    kind: "youtube".into(),
+                    source: choice.id.clone(),
                     role: String::new(),
-                    parts: 0,
+                    parts: t.plan.parts.len() as u32,
                     done: String::new(),
-                    duration: info.duration,
+                    duration: v.duration,
                     bandwidth: 0,
-                    note: Some("yt-dlp downloads this page. Stop and Resume carry on from the part it saved".into()),
+                    note: Some(if choice.audio_only {
+                        format!("YouTube, sound only ({}). Stop and Resume lose almost nothing", choice.detail)
+                    } else {
+                        format!("YouTube, {} ({}). Picture and sound are downloaded in parts and joined into one file by DownLite", choice.label, choice.detail)
+                    }),
+                    mark: t.mark,
                 }),
             };
             let job = Job::new(rec.clone());
@@ -399,6 +509,7 @@ impl DownloadManager {
                         duration: plan.durations.iter().sum(),
                         bandwidth: track.bandwidth,
                         note,
+                        mark: String::new(),
                     }),
                 };
                 let job = Job::new(rec.clone());

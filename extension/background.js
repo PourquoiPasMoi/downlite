@@ -44,6 +44,23 @@ async function sendToApp({ url, referrer, fileName, kind, title }) {
   }
 }
 
+/** Ask the app something and wait for its answer (reading a video page takes a moment). */
+async function askApp(path, body) {
+  try {
+    const res = await fetch(`${APP}${path}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-DownLite": "1" },
+      body: JSON.stringify({ ...body, cookies: (await cookieHeader(body.url)) || undefined, userAgent: navigator.userAgent }),
+      signal: AbortSignal.timeout(60000),
+    });
+    if (res.status === 404) return { ok: false, error: "Update DownLite: this needs version 2.1 or newer" };
+    if (!res.ok) return { ok: false, error: "DownLite could not read this video" };
+    return await res.json();
+  } catch (e) {
+    return { ok: false, error: e?.name === "TimeoutError" ? "DownLite took too long to answer" : "DownLite is not running" };
+  }
+}
+
 function baseName(path) {
   return (path || "").split(/[\/]/).pop();
 }
@@ -75,6 +92,14 @@ hello(); // every time the service worker wakes up
 // Right-click menu on links and media.
 chrome.runtime.onInstalled.addListener(() => {
   hello();
+  // Pages that were open before the extension was installed or updated have
+  // no button, or one that is cut off from the extension: put the new one in.
+  chrome.tabs.query({ url: ["http://*/*", "https://*/*"] }, (tabs) => {
+    for (const t of tabs || []) {
+      if (t.discarded || t.id === undefined) continue;
+      chrome.scripting?.executeScript({ target: { tabId: t.id, allFrames: true }, files: ["overlay.js"] }).catch(() => {});
+    }
+  });
   // drop menu items of older versions (they were still called "IDM Light")
   chrome.contextMenus.removeAll(() => {
     chrome.contextMenus.create({
@@ -103,20 +128,21 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
 });
 
 /**
- * A video the person asked for (the button on the player or the right-click
- * menu). In order: the player's own file when it is a real address; what this
- * page was seen streaming (a playlist first, else the biggest file); the page
- * itself, which DownLite hands to yt-dlp (YouTube and the like).
+ * What to download for a video the person pointed at (the button on the
+ * player, the right-click menu, the popup). In order: the player's own file
+ * when it is a real address; what this page was seen streaming (a playlist
+ * first, else the biggest file); the page itself, which DownLite reads
+ * (YouTube and the like). Returns { url, kind, referrer, title, fileName } or
+ * { error }.
  */
-async function sendVideo({ tab, src, pageUrl, title }) {
+async function videoTarget({ tab, src, pageUrl, title }) {
   title = tab?.title || title || "";
   const referrer = pageUrl || tab?.url;
   if (src && /^https?:/i.test(src) && !D.needsPage(src)) {
     const ext = (new URL(src).pathname.split(".").pop() || "").toLowerCase();
     const kind = ext === "m3u8" ? "hls" : ext === "mpd" ? "dash" : "media";
     const item = { url: src, kind, ext: kind === "media" ? ext : undefined };
-    const ok = await sendToApp({ url: src, referrer, kind, title, fileName: kind === "media" ? D.fileNameFor(item, title) : undefined });
-    return ok ? { ok, note: "Sent to DownLite" } : { ok, error: "DownLite is not running" };
+    return { url: src, kind, referrer, title, fileName: kind === "media" ? D.fileNameFor(item, title) : undefined };
   }
   const page = pageUrl || tab?.url || "";
   if (tab?.id !== undefined && !D.needsPage(page)) {
@@ -126,20 +152,53 @@ async function sendVideo({ tab, src, pageUrl, title }) {
     const files = usable.filter((x) => x.kind === "media").sort((a, b) => (b.size || 0) - (a.size || 0));
     const pick = streams.find((x) => !D.blocked(x)) || files[0] || streams[0];
     if (pick) {
-      if (D.blocked(pick)) return { ok: false, error: D.blocked(pick) };
-      const ok = await sendToApp({
+      if (D.blocked(pick)) return { error: D.blocked(pick) };
+      return {
         url: pick.url,
-        referrer: pick.pageUrl || referrer,
         kind: pick.kind,
+        referrer: pick.pageUrl || referrer,
         title,
         fileName: pick.kind === "media" ? D.fileNameFor(pick, title) : undefined,
-      });
-      return ok ? { ok, note: "Sent to DownLite" } : { ok, error: "DownLite is not running" };
+      };
     }
   }
-  if (!/^https?:/i.test(page)) return { ok: false, error: "DownLite cannot save this video" };
-  const ok = await sendToApp({ url: page, referrer, kind: "page", title });
-  return ok ? { ok, note: "Sent to DownLite: it opens there" } : { ok, error: "DownLite is not running" };
+  if (!/^https?:/i.test(page)) return { error: "DownLite cannot save this video" };
+  return { url: page, kind: "page", referrer, title };
+}
+
+/** Hand the video to DownLite's window (the right-click menu: there is nowhere to ask for the quality). */
+async function sendVideo(q) {
+  const t = await videoTarget(q);
+  if (t.error) return { ok: false, error: t.error };
+  const ok = await sendToApp(t);
+  if (!ok) return { ok, error: "DownLite is not running" };
+  return { ok, note: t.kind === "page" ? "Sent to DownLite: it opens there" : "Sent to DownLite" };
+}
+
+/** The qualities of the video, for the list on the player and in the popup. */
+async function videoOptions(q) {
+  const t = await videoTarget(q);
+  if (t.error) return { ok: false, error: t.error };
+  const res = await askApp("/video/options", { url: t.url, kind: t.kind, referrer: t.referrer, title: t.title });
+  if (!res?.ok) return { ok: false, error: res?.error || "DownLite could not read this video" };
+  return { ok: true, info: res.info, target: t };
+}
+
+/** Download the quality that was picked. DownLite starts it without showing a window. */
+async function videoPick(m) {
+  const t = m.target || {};
+  const stream = m.source === "hls" || m.source === "dash";
+  return askApp("/video/add", {
+    url: m.url,
+    kind: stream ? m.source : undefined,
+    referrer: m.page || t.referrer,
+    title: m.title || t.title,
+    // a plain file keeps the name the page gave it
+    fileName: m.source === "file" && !m.page ? t.fileName : undefined,
+    source: m.source,
+    option: m.option,
+    page: m.page || undefined,
+  });
 }
 
 // Take over downloads the browser starts.
@@ -284,6 +343,16 @@ chrome.tabs.onRemoved.addListener((tabId) => {
 chrome.runtime.onMessage.addListener((msg, _sender, reply) => {
   if (msg?.type === "list") {
     serial(() => readList(msg.tabId)).then((list) => reply({ items: D.visible(list) }));
+    return true;
+  }
+  if (msg?.type === "options" || msg?.type === "pick") {
+    (async () => {
+      if (msg.type === "pick") return videoPick(msg);
+      // from the player button the sender is the tab; from the popup, the tab is named
+      let tab = _sender.tab;
+      if (!tab && msg.tabId !== undefined) { try { tab = await chrome.tabs.get(msg.tabId); } catch { /* closed */ } }
+      return videoOptions({ tab, src: msg.src, pageUrl: msg.pageUrl || tab?.url, title: msg.title });
+    })().then(reply, () => reply({ ok: false, error: "Could not reach DownLite" }));
     return true;
   }
   if (msg?.type === "video") {

@@ -91,7 +91,10 @@ pub(crate) async fn execute(
     let kind = job.rec.lock().unwrap().stream.as_ref().map(|s| s.kind.clone());
     match kind.as_deref() {
         Some("hls") | Some("dash") => return super::segments::execute(mgr, job, token, connections).await,
-        Some("ytdlp") => return super::ytdlp::execute(mgr, job, token).await,
+        Some("youtube") => return super::tube::execute(mgr, job, token, connections).await,
+        Some("ytdlp") => {
+            return Err(RunError::permanent("This download was made with yt-dlp, which DownLite no longer uses. Add the video again: DownLite now saves it by itself"))
+        }
         _ => {}
     }
     let (url, headers, part, save_dir, total, resumable, auth_host) = {

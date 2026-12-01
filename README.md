@@ -36,12 +36,15 @@ The app is a single 9 MB executable that uses about 30 MB of memory. It draws it
 
 ### Videos and streams
 
-- The browser extension notices video and audio on the page you are watching: plain files, HLS playlists (.m3u8) and DASH manifests (.mpd). The icon shows how many, and its window lists them with a "Download with DownLite" button each. Live streams and protected (DRM) ones are listed but cannot be sent, and it says why.
+- A DownLite button appears on a video when the mouse is over it, in the corner of the player. Press it and the qualities of the video are listed right there, with their sizes. Pick one and the download starts in DownLite, in the background: no window opens.
+- YouTube: DownLite reads the video by itself, with no other program to install (no yt-dlp, no ffmpeg). It offers every quality as one MP4, up to 4K (H.264 up to 1080p, AV1 above), or the sound alone as an M4A. The picture and the sound are separate files on YouTube: DownLite downloads both in parts over several connections and joins them into one ordinary MP4 itself, without re-encoding. Stop and Resume keep every finished part. Paste a YouTube address in Add download and it lists the same qualities.
+- Other pages: give DownLite the address of a page and it looks in it for a stream, a video file or an embedded YouTube player, and offers that instead of the page.
+- The browser extension also notices video and audio on the page you are watching: plain files, HLS playlists (.m3u8) and DASH manifests (.mpd). The icon shows how many, and its window lists them with a "Download with DownLite" button each. Live streams and protected (DRM) ones are listed but cannot be sent, and it says why.
 - DownLite saves HLS and DASH streams by itself, with no other program. Add download lists the qualities of a stream (resolution and bit rate, with a rough size) and you pick one. The parts are fetched over several connections with the same speed limits, proxy and retries as any download, kept in a `<name>.parts` folder, and joined into one file (`.ts`, `.mp4`, `.webm`). Stop and Resume keep every finished part.
 - HLS: master and media playlists, AES-128 encryption (key address and IV), byte-range parts and fMP4 initialisation sections. DASH: one period with a segment template (timeline or fixed length), a segment list, or a single file.
 - When a stream keeps its sound apart from the picture, the sound is saved as a second file next to the video (`name (audio).m4a`), and the window says so. They are not joined, because that needs ffmpeg.
 - Not supported, and said so in the window: live streams (no end yet), protected streams (SAMPLE-AES, Widevine, FairPlay, PlayReady: DownLite does not try to get around any protection), and DASH with more than one period.
-- Optional, off by default: Settings, Videos, "Use yt-dlp for sites DownLite can't read directly". Choose an existing yt-dlp.exe, or press the download button, which first shows the size of the official release and downloads it only on the second press. With it on, Add download offers "Get with yt-dlp" for a page address: it lists the formats (single files only, unless ffmpeg is installed), and the download runs as a normal row. Stop ends the yt-dlp process, Resume carries on from its partial file.
+- YouTube limits: videos that need a sign-in (age-restricted, private, members only) and live streams are not saved. YouTube changes its player service from time to time; what DownLite depends on is in one table at the top of `src-tauri/src/engine/tube.rs`.
 
 ### Torrents
 
@@ -113,7 +116,7 @@ The extension is built into the app. Open Settings, then Browser extension, and 
 4. Click "Load unpacked" and choose the `DownLite Extension` folder.
 5. Pin it. Its popup says "Connected to DownLite", and the Settings page shows it as connected.
 
-The extension needs the `webRequest` permission (on top of downloads, contextMenus, cookies and storage) to see which videos a page loads. It only watches: it never blocks or changes a request, and it keeps what it finds in memory, per tab, until the tab closes. "Look for videos and streams on pages" in its window turns this off.
+The extension needs the `webRequest` permission (on top of downloads, contextMenus, cookies, storage and scripting) to see which videos a page loads. It only watches: it never blocks or changes a request, and it keeps what it finds in memory, per tab, until the tab closes. "Look for videos and streams on pages" in its window turns this off.
 
 The extension talks to the app on `127.0.0.1:47321`. That endpoint only accepts requests that come from an extension and carry its header, so web pages cannot add downloads. When the app is not running, the browser downloads the file itself.
 
@@ -146,7 +149,7 @@ cd src-tauri
 cargo test
 ```
 
-The tests start a local HTTP server and check segmented downloads byte for byte, stop and resume, splitting of a slow part, and servers without range support. `tests/streams.rs` makes small HLS and DASH streams (plain, AES-128, byte ranges, fMP4, a separate audio rendition) and checks the joined files, stop and resume per part, the speed limit and proxy, and the refusals. `tests/ytdlp.rs` runs against a stand-in program built from `tests/fixtures/ytdlp_stub.rs`; the real yt-dlp is never downloaded. The extension's detection has Node tests:
+The tests start a local HTTP server and check segmented downloads byte for byte, stop and resume, splitting of a slow part, and servers without range support. `tests/streams.rs` makes small HLS and DASH streams (plain, AES-128, byte ranges, fMP4, a separate audio rendition) and checks the joined files, stop and resume per part, the speed limit and proxy, and the refusals. The same file has a stand-in for YouTube (its player service and two small fragmented MP4 tracks) and checks the listed qualities, the download in parts, the joined MP4 byte for byte, stop and resume, and the fallback when files are refused; the real site is never contacted. `cargo test --test real real_youtube -- --ignored --nocapture` downloads one real video in its smallest quality. The extension's detection has Node tests:
 
 ```bash
 node --test tests/extension.test.js

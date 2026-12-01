@@ -10,12 +10,6 @@ pub fn pick_file(owner: isize, save: bool, title: &str, default_name: &str) -> R
     pick(owner, save, title, default_name, ["DownLite backup (*.json)", "*.json"], "json")
 }
 
-/// "Open" for a program file (yt-dlp.exe).
-#[cfg(windows)]
-pub fn pick_exe(owner: isize, title: &str) -> Result<Option<PathBuf>, String> {
-    pick(owner, false, title, "", ["Programs (*.exe)", "*.exe"], "exe")
-}
-
 #[cfg(windows)]
 fn pick(owner: isize, save: bool, title: &str, default_name: &str, kind: [&str; 2], def_ext: &str) -> Result<Option<PathBuf>, String> {
     use std::os::windows::ffi::OsStringExt;

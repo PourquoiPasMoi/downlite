@@ -124,6 +124,10 @@ function sandbox() {
   const badges = {};
   const listeners = {};
   const posts = [];
+  const asked = [];   // what was sent to /video/options
+  const picks = [];   // what was sent to /video/add
+  const injected = []; // tabs the button was put into
+  const app = { options: null };
   const ev = (name) => ({ addListener: (fn, ...rest) => { (listeners[name] ||= []).push({ fn, rest }); } });
   const chrome = {
     storage: {
@@ -140,7 +144,8 @@ function sandbox() {
       setBadgeTextColor: async () => {},
     },
     cookies: { getAll: async () => [{ name: "sid", value: "abc" }] },
-    tabs: { onUpdated: ev("tabs.updated"), onRemoved: ev("tabs.removed"), get: async () => ({ id: 7, title: "Great video page", url: "https://site.example/watch?v=1" }) },
+    scripting: { executeScript: async (o) => { injected.push(o); } },
+    tabs: { query: (_q, cb) => cb([{ id: 1, url: "https://a.example/" }, { id: 2, url: "https://b.example/", discarded: true }]), onUpdated: ev("tabs.updated"), onRemoved: ev("tabs.removed"), get: async () => ({ id: 7, title: "Great video page", url: "https://site.example/watch?v=1" }) },
     runtime: { onStartup: ev("startup"), onInstalled: ev("installed"), onMessage: ev("message"), getManifest: () => ({ version: "1.3.0" }), reload() {} },
     contextMenus: { onClicked: ev("menu"), removeAll: (cb) => cb && cb(), create() {} },
     downloads: { onCreated: ev("downloads") },
@@ -153,6 +158,12 @@ function sandbox() {
     importScripts: () => { vm.runInContext(fs.readFileSync(ext("detect.js"), "utf8"), ctx); },
     fetch: async (url, opts = {}) => {
       if (String(url).endsWith("/ping")) return { ok: true, json: async () => ({ extension: "1.3.0" }) };
+      if (String(url).endsWith("/video/options")) {
+        asked.push(JSON.parse(opts.body));
+        if (!app.options) return { ok: false, status: 404 };
+        return { ok: true, status: 200, json: async () => app.options };
+      }
+      if (String(url).endsWith("/video/add")) { picks.push(JSON.parse(opts.body)); return { ok: true, status: 200, json: async () => ({ ok: true, name: "v.mp4" }) }; }
       if (String(url).endsWith("/add")) { posts.push(JSON.parse(opts.body)); return { ok: true }; }
       const text = playlists[String(url).split("?")[0]];
       return text ? { ok: true, url, text: async () => text } : { ok: false };
@@ -166,7 +177,7 @@ function sandbox() {
   const fire = (name, ...args) => (listeners[name] || []).map((l) => l.fn(...args));
   const ask = (msg, sender = {}) => new Promise((resolve) => { for (const l of listeners.message) if (l.fn(msg, sender, resolve)) return; });
   const settle = () => new Promise((r) => setTimeout(r, 30));
-  return { fire, ask, settle, store, badges, posts, listeners };
+  return { fire, ask, settle, store, badges, posts, asked, picks, injected, app, listeners };
 }
 
 const headers = (o) => Object.entries(o).map(([name, value]) => ({ name, value }));
@@ -267,9 +278,58 @@ test("background: the player button sends a real file, else what the page stream
   await s.settle();
   res = await s.ask({ type: "video", src: "blob:https://site.example/1234", pageUrl: tab.url }, { tab });
   assert.deepEqual([res.ok, s.posts[0].url, s.posts[0].kind], [true, "https://cdn.example/v/master.m3u8", "hls"]);
-  // YouTube: the page, for yt-dlp
+  // YouTube: the page, which DownLite reads itself
   s = sandbox();
   const yt = { id: 8, title: "A video - YouTube", url: "https://www.youtube.com/watch?v=abc" };
   res = await s.ask({ type: "video", src: "blob:https://www.youtube.com/5678", pageUrl: yt.url }, { tab: yt });
   assert.deepEqual([res.ok, s.posts[0].url, s.posts[0].kind], [true, "https://www.youtube.com/watch?v=abc", "page"]);
+});
+
+test("background: the player button lists the qualities, and a pick starts the download without a window", async () => {
+  const yt = { id: 8, title: "(3) A video - YouTube", url: "https://www.youtube.com/watch?v=abc" };
+  const s = sandbox();
+  s.app.options = { ok: true, info: { source: "youtube", url: "https://www.youtube.com/watch?v=abc", page: null, title: "A video", duration: 60, options: [{ id: "299+140", label: "1080p50" }, { id: "140", label: "Audio only", audioOnly: true }] } };
+  const res = await s.ask({ type: "options", src: "blob:https://www.youtube.com/5678", pageUrl: yt.url, title: yt.title }, { tab: yt });
+  assert.equal(res.ok, true);
+  assert.deepEqual(res.info.options.map((o) => o.id), ["299+140", "140"]);
+  assert.deepEqual([s.asked[0].url, s.asked[0].kind, s.asked[0].cookies, s.asked[0].userAgent], [yt.url, "page", "sid=abc", "TestAgent/1"]);
+  assert.equal(s.posts.length, 0, "nothing is handed to the window");
+
+  const done = await s.ask({ type: "pick", target: res.target, source: res.info.source, url: res.info.url, page: res.info.page, option: "299+140", title: res.info.title });
+  assert.equal(done.ok, true);
+  const p = s.picks[0];
+  assert.deepEqual([p.url, p.source, p.option, p.title], [yt.url, "youtube", "299+140", "A video"]);
+  assert.equal(s.posts.length, 0);
+});
+
+test("background: a stream the page loaded is what the qualities are asked for, with the page as referrer", async () => {
+  const tab = { id: 7, title: "Great video page", url: "https://site.example/watch?v=1" };
+  const s = sandbox();
+  s.app.options = { ok: true, info: { source: "hls", url: "https://cdn.example/v/master.m3u8", page: null, title: "Great video page", duration: 0, options: [{ id: "0", label: "1080p" }, { id: "1", label: "360p" }] } };
+  s.fire("headers", { tabId: 7, url: "https://cdn.example/v/master.m3u8", type: "xmlhttprequest", statusCode: 200, responseHeaders: headers({ "Content-Type": "application/vnd.apple.mpegurl" }), documentUrl: tab.url });
+  await s.settle();
+  const res = await s.ask({ type: "options", src: "blob:https://site.example/1", pageUrl: tab.url }, { tab });
+  assert.deepEqual([s.asked[0].url, s.asked[0].kind, s.asked[0].referrer, s.asked[0].title], ["https://cdn.example/v/master.m3u8", "hls", tab.url, "Great video page"]);
+  await s.ask({ type: "pick", target: res.target, source: "hls", url: res.info.url, page: null, option: "1", title: res.info.title });
+  assert.deepEqual([s.picks[0].kind, s.picks[0].referrer, s.picks[0].option], ["hls", tab.url, "1"]);
+  // a plain file keeps the name the page gave it
+  const f = sandbox();
+  f.app.options = { ok: true, info: { source: "file", url: "https://cdn.example/videoplayback.mp4", page: null, title: "Great video page", options: [{ id: "0", label: "Original quality" }] } };
+  const one = await f.ask({ type: "options", src: "https://cdn.example/videoplayback.mp4", pageUrl: tab.url }, { tab });
+  await f.ask({ type: "pick", target: one.target, source: "file", url: one.info.url, option: "0", title: one.info.title });
+  assert.deepEqual([f.asked[0].kind, f.picks[0].fileName], ["media", "Great video page.mp4"]);
+});
+
+test("background: an app that is too old or not running says so", async () => {
+  const yt = { id: 8, title: "A video - YouTube", url: "https://www.youtube.com/watch?v=abc" };
+  const s = sandbox(); // this app answers 404 to /video/options
+  const res = await s.ask({ type: "options", src: "", pageUrl: yt.url }, { tab: yt });
+  assert.equal(res.ok, false);
+  assert.match(res.error, /Update DownLite/);
+});
+
+test("background: after an install or update the button is put into the pages that are already open", () => {
+  const s = sandbox();
+  s.fire("installed", { reason: "update" });
+  assert.deepEqual(s.injected.map((o) => [o.target.tabId, o.files[0]]), [[1, "overlay.js"]], "sleeping tabs are left alone");
 });

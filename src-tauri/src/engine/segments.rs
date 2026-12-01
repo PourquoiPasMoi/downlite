@@ -442,33 +442,73 @@ fn join_parts(dir: &Path, items: usize, out: &Path) -> Result<u64, String> {
     Ok(total)
 }
 
+/// What happens to the parts once they are all in.
+fn mux_parts(dir: &Path, items: usize, first: usize, out: &Path) -> Result<u64, String> {
+    use super::mux::{mux, PartsReader};
+    let parts = |a: usize, b: usize| PartsReader::new((a..b).map(|k| dir.join(format!("{k:06}"))).collect()).map_err(|e| format!("A downloaded part is missing: {e}"));
+    let split = if first == 0 || first >= items { items } else { first };
+    let mut inputs = vec![parts(0, split)?];
+    if split < items {
+        inputs.push(parts(split, items)?);
+    }
+    let file = std::fs::File::create(out).map_err(|e| format!("Cannot create file: {e}"))?;
+    let mut w = std::io::BufWriter::with_capacity(1 << 20, file);
+    let total = mux(&mut inputs, &mut w).inspect_err(|_| {
+        let _ = std::fs::remove_file(out);
+    })?;
+    drop(w);
+    drop(inputs);
+    let _ = std::fs::remove_dir_all(dir);
+    Ok(total)
+}
+
+/// What happens to the parts once they are all in.
+pub(crate) enum Finish {
+    /// One after the other into one file (HLS, DASH).
+    Join,
+    /// The parts are one or two MP4 tracks, joined into a plain MP4. `first`
+    /// parts belong to the first track; 0 when there is only one.
+    Mux { first: usize },
+}
+
 pub(crate) async fn execute(
     mgr: &Arc<DownloadManager>,
     job: &Arc<Job>,
     token: &CancellationToken,
     connections: usize,
 ) -> Result<(), RunError> {
-    let (url, headers, auth_host, task, part_path, dir, save_dir) = {
+    let (url, headers, auth_host, task) = {
         let r = job.rec.lock().unwrap();
-        (
-            r.url.clone(),
-            r.headers.clone(),
-            r.auth_host.clone(),
-            r.stream.clone().ok_or_else(|| RunError::permanent("Not a stream"))?,
-            r.part_path(),
-            r.parts_dir(),
-            r.save_dir.clone(),
-        )
+        (r.url.clone(), r.headers.clone(), r.auth_host.clone(), r.stream.clone().ok_or_else(|| RunError::permanent("Not a stream"))?)
     };
-    tokio::fs::create_dir_all(&save_dir)
-        .await
-        .map_err(|e| RunError::permanent(format!("Cannot create folder {save_dir}: {e}")))?;
-
     let login = auth_host.as_deref().and_then(|k| mgr.login_for(k));
     let plan = tokio::select! {
         p = resolve::build_plan(mgr, &url, &headers, login.as_ref(), &task) => p?,
         _ = token.cancelled() => return Err(RunError::permanent("Cancelled")),
     };
+    run_plan(mgr, job, token, connections, plan, headers, auth_host, task.bandwidth, Finish::Join).await
+}
+
+/// Download every part of `plan` that is not on disk yet, then finish the file.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn run_plan(
+    mgr: &Arc<DownloadManager>,
+    job: &Arc<Job>,
+    token: &CancellationToken,
+    connections: usize,
+    plan: Plan,
+    headers: Vec<(String, String)>,
+    auth_host: Option<String>,
+    hint_bps: u64,
+    finish: Finish,
+) -> Result<(), RunError> {
+    let (task, part_path, dir, save_dir) = {
+        let r = job.rec.lock().unwrap();
+        (r.stream.clone().ok_or_else(|| RunError::permanent("Not a stream"))?, r.part_path(), r.parts_dir(), r.save_dir.clone())
+    };
+    tokio::fs::create_dir_all(&save_dir)
+        .await
+        .map_err(|e| RunError::permanent(format!("Cannot create folder {save_dir}: {e}")))?;
     let n = plan.parts.len();
     if n == 0 {
         return Err(RunError::permanent("The stream has no parts"));
@@ -530,7 +570,7 @@ pub(crate) async fn execute(
 
     let stop = Arc::new(AtomicBool::new(false));
     job.live_on(true);
-    let refresher = tokio::spawn(refresh_loop(run.clone(), task.bandwidth, stop.clone()));
+    let refresher = tokio::spawn(refresh_loop(run.clone(), hint_bps, stop.clone()));
 
     let mut set = JoinSet::new();
     for _ in 0..connections.clamp(1, 32).min(items) {
@@ -558,8 +598,12 @@ pub(crate) async fn execute(
     }
 
     // Join the parts into one file.
+    job.conns.store(0, Ordering::SeqCst);
     let out = part_path.clone();
-    let joined = tokio::task::spawn_blocking(move || join_parts(&dir, items, &out))
+    let joined = tokio::task::spawn_blocking(move || match finish {
+        Finish::Join => join_parts(&dir, items, &out),
+        Finish::Mux { first } => mux_parts(&dir, items, first, &out),
+    })
         .await
         .map_err(|e| RunError::permanent(e.to_string()))?
         .map_err(RunError::permanent)?;

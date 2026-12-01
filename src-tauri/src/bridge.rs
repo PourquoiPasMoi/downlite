@@ -1,12 +1,19 @@
 //! Local endpoint for the browser extension: http://127.0.0.1:47321
 //!
-//! Web pages cannot use it: `/add` requires an extension Origin plus a custom
-//! header, and since we never answer CORS preflights, a page's cross-origin
-//! request with that header is blocked by the browser before it is sent.
+//! Web pages cannot use it: every POST requires an extension Origin plus a
+//! custom header, and since we never answer CORS preflights, a page's
+//! cross-origin request with that header is blocked by the browser before it
+//! is sent.
+//!
+//!   GET  /ping            is the app running, and which extension does it carry
+//!   POST /add             hand a download over (the window may ask first)
+//!   POST /video/options   the qualities of a video, for the menu on the player
+//!   POST /video/add       download the quality picked there, without a window
 
 use serde::{Deserialize, Serialize};
+use std::sync::Arc;
 use std::time::Duration;
-use tauri::AppHandle;
+use tauri::{AppHandle, Manager};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
@@ -32,6 +39,19 @@ pub struct ExternalDownload {
     /// The title of the page the video is on, for the file name.
     #[serde(default)]
     pub title: Option<String>,
+}
+
+/// The quality picked in the menu on the browser's player.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct VideoPick {
+    #[serde(flatten)]
+    dl: ExternalDownload,
+    /// youtube | hls | dash | file, as `/video/options` answered
+    source: String,
+    option: String,
+    #[serde(default)]
+    page: Option<String>,
 }
 
 impl ExternalDownload {
@@ -86,7 +106,8 @@ pub fn start(app: AppHandle) {
             let Ok((sock, _)) = listener.accept().await else { continue };
             let app = app.clone();
             tauri::async_runtime::spawn(async move {
-                let _ = tokio::time::timeout(Duration::from_secs(10), handle(sock, app)).await;
+                // reading a video page can take a while on a slow line
+                let _ = tokio::time::timeout(Duration::from_secs(90), handle(sock, app)).await;
             });
         }
     });
@@ -133,7 +154,7 @@ async fn handle(mut sock: TcpStream, app: AppHandle) -> std::io::Result<()> {
             );
             respond(&mut sock, 200, &body).await
         }
-        ("POST", "/add") => {
+        ("POST", "/add") | ("POST", "/video/options") | ("POST", "/video/add") => {
             let from_extension = is_extension(&header("origin").unwrap_or_default());
             // "x-idml" is what extensions from before the rename send.
             let marked = header("x-downlite").or_else(|| header("x-idml")).as_deref() == Some("1");
@@ -152,20 +173,73 @@ async fn handle(mut sock: TcpStream, app: AppHandle) -> std::io::Result<()> {
                 data.extend_from_slice(&buf[..n]);
             }
             let body = &data[head_end..(head_end + len).min(data.len())];
-            match serde_json::from_slice::<ExternalDownload>(body) {
-                Ok(dl)
-                    if dl.url.starts_with("http://")
-                        || dl.url.starts_with("https://")
-                        || dl.url.starts_with("magnet:?") =>
-                {
-                    crate::extension::mark_seen();
-                    crate::on_external_download(&app, dl);
-                    respond(&mut sock, 200, r#"{"ok":true}"#).await
-                }
-                _ => respond(&mut sock, 400, r#"{"error":"bad request"}"#).await,
+            let web = |u: &str| u.starts_with("http://") || u.starts_with("https://");
+            let bad = r#"{"error":"bad request"}"#;
+            crate::extension::mark_seen();
+            match path.as_str() {
+                "/add" => match serde_json::from_slice::<ExternalDownload>(body) {
+                    Ok(dl) if web(&dl.url) || dl.url.starts_with("magnet:?") => {
+                        crate::on_external_download(&app, dl);
+                        respond(&mut sock, 200, r#"{"ok":true}"#).await
+                    }
+                    _ => respond(&mut sock, 400, bad).await,
+                },
+                "/video/options" => match serde_json::from_slice::<ExternalDownload>(body) {
+                    Ok(dl) if web(&dl.url) => {
+                        let answer = video_options(&app, dl).await;
+                        respond(&mut sock, 200, &answer.to_string()).await
+                    }
+                    _ => respond(&mut sock, 400, bad).await,
+                },
+                _ => match serde_json::from_slice::<VideoPick>(body) {
+                    Ok(pick) if web(&pick.dl.url) => {
+                        let answer = video_add(&app, pick).await;
+                        respond(&mut sock, 200, &answer.to_string()).await
+                    }
+                    _ => respond(&mut sock, 400, bad).await,
+                },
             }
         }
         _ => respond(&mut sock, if method == "OPTIONS" { 403 } else { 404 }, "{}").await,
+    }
+}
+
+fn manager(app: &AppHandle) -> Option<Arc<crate::engine::DownloadManager>> {
+    app.try_state::<Arc<crate::engine::DownloadManager>>().map(|m| m.inner().clone())
+}
+
+fn failed(why: &str) -> serde_json::Value {
+    // an error that asks for a login carries extra parts after this mark
+    let why = why.split(crate::engine::manager::LOGIN_MARK).next().unwrap_or(why);
+    serde_json::json!({ "ok": false, "error": why })
+}
+
+/// The qualities of the video the extension points at.
+async fn video_options(app: &AppHandle, dl: ExternalDownload) -> serde_json::Value {
+    let Some(mgr) = manager(app) else { return failed("DownLite is still starting") };
+    match mgr.video_info(&dl.url, &dl.headers(), dl.kind.as_deref(), dl.title.as_deref()).await {
+        Ok(info) => serde_json::json!({ "ok": true, "info": info }),
+        Err(e) => failed(&e),
+    }
+}
+
+/// Start the download of the picked quality. No window is shown: the person
+/// already chose, on the player.
+async fn video_add(app: &AppHandle, pick: VideoPick) -> serde_json::Value {
+    let Some(mgr) = manager(app) else { return failed("DownLite is still starting") };
+    let req = crate::engine::manager::VideoRequest {
+        source: pick.source,
+        url: pick.dl.url.clone(),
+        page: pick.page,
+        headers: pick.dl.headers(),
+        option: pick.option,
+        file_name: pick.dl.file_name.clone().or(pick.dl.title.clone()),
+        save_dir: None,
+        start: true,
+    };
+    match mgr.add_video(req).await {
+        Ok(made) => serde_json::json!({ "ok": true, "name": made.first().map(|d| d.file_name.clone()), "files": made.len() }),
+        Err(e) => failed(&e),
     }
 }
 

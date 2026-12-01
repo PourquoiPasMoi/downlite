@@ -50,6 +50,12 @@
   .grow { flex: 1; min-width: 0; }
   .note { font-size: 12px; color: var(--muted); }
   .note.bad { color: var(--negative); }
+  .note.good { color: var(--positive); }
+  .quality { display: flex; flex-direction: column; gap: 4px; align-self: stretch; }
+  .quality:empty { display: none; }
+  button.q { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; width: 100%; height: 30px; }
+  button.q .ql { font-weight: 600; font-variant-numeric: tabular-nums; }
+  button.q .qd { font: 11px var(--mono); color: var(--muted); }
   .empty { color: var(--text-2); }
   button {
     font: inherit; height: 28px; padding: 0 12px; border-radius: 6px; border: 1px solid var(--line-strong);

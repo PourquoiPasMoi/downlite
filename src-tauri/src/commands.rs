@@ -5,7 +5,7 @@ use std::sync::Arc;
 use tauri::{AppHandle, State};
 use tauri_plugin_opener::OpenerExt;
 
-use crate::engine::manager::{AddOptions, ChecksumState, StreamInfo, StreamRequest, YtRequest};
+use crate::engine::manager::{AddOptions, ChecksumState, StreamInfo, StreamRequest, VideoInfo, VideoRequest};
 use crate::engine::model::{DownloadView, LoginInput, ProbeInfo, Settings};
 use crate::engine::DownloadManager;
 use crate::torrent::{TorrentHub, TorrentView};
@@ -45,23 +45,6 @@ pub async fn add_stream(mgr: Mgr<'_>, request: StreamRequest) -> Result<Vec<Down
     mgr.add_stream(request).await
 }
 
-// ---------- yt-dlp (optional) ----------
-
-#[tauri::command]
-pub fn ytdlp_status(mgr: Mgr<'_>, path: Option<String>) -> crate::engine::ytdlp::YtStatus {
-    mgr.ytdlp_status(path.as_deref())
-}
-
-/// Native Open dialog for yt-dlp.exe; null when cancelled.
-#[tauri::command]
-pub async fn ytdlp_pick(window: tauri::WebviewWindow) -> Result<Option<String>, String> {
-    let owner = window.hwnd().map(|h| h.0 as isize).unwrap_or(0);
-    let picked = tauri::async_runtime::spawn_blocking(move || crate::dialogs::pick_exe(owner, "Choose yt-dlp.exe"))
-        .await
-        .map_err(|e| e.to_string())??;
-    Ok(picked.map(|p| p.to_string_lossy().to_string()))
-}
-
 /// Native "Select folder" dialog, opened at `start` when it exists; null
 /// when cancelled.
 #[tauri::command]
@@ -75,40 +58,24 @@ pub async fn pick_folder(window: tauri::WebviewWindow, title: Option<String>, st
     Ok(picked.map(|p| p.to_string_lossy().to_string()))
 }
 
-/// The latest official release: version and size. Downloads nothing.
+/// What can be saved from a video address (a YouTube page, a stream, a page
+/// with a video in it): its qualities, for the Add window.
 #[tauri::command]
-pub async fn ytdlp_release(mgr: Mgr<'_>) -> Result<crate::engine::ytdlp::Release, String> {
-    mgr.ytdlp_release().await
+pub async fn video_info(
+    mgr: Mgr<'_>,
+    url: String,
+    headers: Option<Vec<(String, String)>>,
+    kind: Option<String>,
+    title: Option<String>,
+) -> Result<VideoInfo, String> {
+    mgr.video_info(&url, &headers.unwrap_or_default(), kind.as_deref(), title.as_deref()).await
 }
 
-/// Download the official release into DownLite's data folder. The window
-/// calls this only after showing the size and getting a second press.
+/// Download the quality that was picked.
 #[tauri::command]
-pub async fn ytdlp_install(app: AppHandle, mgr: Mgr<'_>) -> Result<String, String> {
+pub async fn add_video(mgr: Mgr<'_>, request: VideoRequest) -> Result<Vec<DownloadView>, String> {
     let mgr: Arc<DownloadManager> = mgr.inner().clone();
-    let a = app.clone();
-    mgr.ytdlp_install(move |done, total| {
-        if crate::ui_visible(&a) {
-            let _ = tauri::Emitter::emit(&a, "ytdlp:progress", serde_json::json!({ "done": done, "total": total }));
-        }
-    })
-    .await
-}
-
-#[tauri::command]
-pub async fn ytdlp_check(mgr: Mgr<'_>, path: Option<String>) -> Result<String, String> {
-    mgr.ytdlp_check(path.as_deref()).await
-}
-
-#[tauri::command]
-pub async fn ytdlp_formats(mgr: Mgr<'_>, url: String, headers: Option<Vec<(String, String)>>) -> Result<crate::engine::ytdlp::YtInfo, String> {
-    mgr.ytdlp_formats(&url, &headers.unwrap_or_default()).await
-}
-
-#[tauri::command]
-pub async fn add_ytdlp(mgr: Mgr<'_>, request: YtRequest) -> Result<DownloadView, String> {
-    let mgr: Arc<DownloadManager> = mgr.inner().clone();
-    mgr.add_ytdlp(request).await
+    mgr.add_video(request).await
 }
 
 #[tauri::command]

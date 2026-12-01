@@ -991,9 +991,9 @@ input[type=checkbox] { width: 16px; height: 16px; margin: 0; accent-color: var(-
   animation: rise var(--t-mid) var(--ease);
 }
 #add-info.torrent label { display: none; }
-/* a stream or a yt-dlp page has no checksum to expect */
-#add-info.stream #add-hash-row, #add-info.ytdlp #add-hash-row { display: none; }
-#add-stream .muted, #add-yt .muted { margin: var(--sp-1) 0 var(--sp-2); }
+/* a stream or a video from a page has no checksum to expect */
+#add-info.stream #add-hash-row, #add-info.video #add-hash-row { display: none; }
+#add-stream .muted, #add-video .muted { margin: var(--sp-1) 0 var(--sp-2); }
 .path-row { display: flex; gap: var(--sp-2); margin-top: var(--sp-1); }
 .path-row input { flex: 1; min-width: 0; margin-top: 0; }
 .add-tools { display: flex; flex-wrap: wrap; gap: var(--sp-1); margin: calc(-1 * var(--sp-1)) 0 var(--sp-3); }
@@ -1081,6 +1081,8 @@ dialog.settings form {
 .set-group label.check:last-child { border-radius: 0 0 var(--r-lg) var(--r-lg); }
 .set-group label.check:only-child { border-radius: var(--r-lg); }
 .set-group label.check:hover { background: var(--hover); }
+.set-group > p { margin: 0; padding: var(--sp-3) var(--sp-4); border-top: 1px solid var(--line); line-height: 1.45; }
+.set-group > p:first-child { border-top: 0; }
 .set-row {
   display: flex; align-items: center; justify-content: space-between; gap: var(--sp-4);
   min-height: calc(48 * var(--u)); padding: var(--sp-2) var(--sp-4);

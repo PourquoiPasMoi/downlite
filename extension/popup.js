@@ -79,26 +79,46 @@ async function showMedia() {
   const res = await chrome.runtime.sendMessage({ type: "list", tabId: tab.id });
   const items = res?.items || [];
   if (!items.length) {
-    // Nothing to list (YouTube and sites that feed the player in pieces):
-    // DownLite can still take the page and let yt-dlp find the video.
+    // Nothing was seen streaming (YouTube and sites that feed the player in
+    // pieces): DownLite reads the page itself and lists the qualities.
     const box = node("div", "item");
     const head = node("div", "grow");
-    head.append(node("div", "title", tab.title || tab.url), node("div", "meta", "The video on this page, found by yt-dlp in DownLite"));
-    const btn = node("button", "primary", "Download with DownLite");
+    const title = node("div", "title", tab.title || tab.url);
+    const meta = node("div", "meta", "Looking for the video on this page");
+    head.append(title, meta);
+    const rows = node("div", "quality");
     const msg = node("div", "note");
     msg.hidden = true;
-    btn.onclick = async () => {
-      btn.disabled = true;
-      btn.textContent = "Sending";
-      const res = await chrome.runtime.sendMessage({ type: "video", tabId: tab.id, src: "", pageUrl: tab.url, title: tab.title });
-      btn.textContent = res?.ok ? "Sent to DownLite" : "Download with DownLite";
-      msg.textContent = res?.ok ? "Carry on in the DownLite window" : res?.error || "Could not reach DownLite";
-      msg.className = res?.ok ? "note" : "note bad";
-      msg.hidden = false;
-      setTimeout(() => { btn.textContent = "Download with DownLite"; btn.disabled = false; }, 2500);
-    };
-    box.append(head, btn, msg);
+    box.append(head, rows, msg);
     list.append(box);
+    const found = await chrome.runtime.sendMessage({ type: "options", tabId: tab.id, src: "", pageUrl: tab.url, title: tab.title });
+    if (!found?.ok) {
+      meta.textContent = "No video DownLite can save was found here";
+      msg.textContent = found?.error || "Could not reach DownLite";
+      msg.className = "note bad";
+      msg.hidden = false;
+      return;
+    }
+    const { info, target } = found;
+    title.textContent = info.title || tab.title;
+    title.title = title.textContent;
+    meta.textContent = ["Choose a quality", D.humanDuration(info.duration)].filter(Boolean).join(" · ");
+    for (const o of info.options) {
+      const b = node("button", "q");
+      const size = o.size ? (info.source === "youtube" || info.source === "file" ? "" : "about ") + D.humanSize(o.size) : "";
+      b.append(node("span", "ql", o.label), node("span", "qd", [o.detail, size].filter(Boolean).join(" · ")));
+      b.onclick = async () => {
+        for (const x of rows.children) x.disabled = true;
+        msg.className = "note";
+        msg.textContent = `Starting ${o.label}`;
+        msg.hidden = false;
+        const res = await chrome.runtime.sendMessage({ type: "pick", target, source: info.source, url: info.url, page: info.page, option: o.id, title: info.title });
+        msg.textContent = res?.ok ? "Downloading in DownLite" : res?.error || "Could not reach DownLite";
+        msg.className = res?.ok ? "note good" : "note bad";
+        for (const x of rows.children) x.disabled = false;
+      };
+      rows.append(b);
+    }
     return;
   }
   for (const x of items) list.append(itemEl(tab, x));

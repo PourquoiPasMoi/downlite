@@ -762,3 +762,218 @@ async fn stream_downloads_survive_export_and_import_and_old_lists_still_load() {
     let d = m3.list().pop().unwrap();
     assert_eq!((d.stream, d.role, d.note), (None, None, None));
 }
+
+// ------------------------------------------------------------------ YouTube
+//
+// A stand-in for YouTube: the visitor file, the player service (it lists a
+// picture file and a sound file on this same server) and the two files, which
+// are small fragmented MP4s. Nothing here touches the real site.
+
+use downlite_lib::engine::manager::VideoRequest;
+use downlite_lib::engine::mux;
+
+const VISITOR: &str = "CgtMNWhZRkxXQmU4QSjD8LrYBjIKCgJMQhIEGgAgNw%3D%3D";
+
+fn tube_tracks() -> (Vec<u8>, Vec<u8>) {
+    // 5 MB of picture (three parts of 2 MiB) and 600 KB of sound
+    (mux::sample_track(1, false, 1000, 10, 5, 100_000, 200), mux::sample_track(9, true, 1000, 10, 10, 6_000, 100))
+}
+
+/// `refuse` is a piece of the User-Agent whose file requests get a 403.
+fn tube_server(video: Vec<u8>, audio: Vec<u8>, refuse: Option<&'static str>) -> Handler {
+    handler(move |r| match r.path.as_str() {
+        "/sw.js_data" => text("application/json", &format!(")]}}'\n[[[\"x\",\"LB\",null,\"{VISITOR}\",\"Mozilla\"]]]")),
+        "/youtubei/v1/player" => {
+            if r.headers.get("x-goog-visitor-id").map(String::as_str) != Some(VISITOR) {
+                return text("application/json", r#"{"playabilityStatus":{"status":"LOGIN_REQUIRED","reason":"Sign in to confirm you're not a bot"}}"#);
+            }
+            let base = format!("http://{}", r.headers.get("host").cloned().unwrap_or_default());
+            text(
+                "application/json",
+                &serde_json::json!({
+                    "playabilityStatus": {"status": "OK"},
+                    "videoDetails": {"title": "A test: video?", "lengthSeconds": "10"},
+                    "streamingData": {"adaptiveFormats": [
+                        {"itag": 299, "mimeType": "video/mp4; codecs=\"avc1.64002A\"", "height": 1080, "fps": 50, "contentLength": video.len().to_string(), "url": format!("{base}/v"), "lastModified": "1"},
+                        {"itag": 303, "mimeType": "video/webm; codecs=\"vp9\"", "height": 1080, "fps": 50, "contentLength": "5", "url": format!("{base}/webm")},
+                        {"itag": 140, "mimeType": "audio/mp4; codecs=\"mp4a.40.2\"", "averageBitrate": 128000, "contentLength": audio.len().to_string(), "url": format!("{base}/a"), "lastModified": "2"}
+                    ]}
+                })
+                .to_string(),
+            )
+        }
+        "/v" | "/a" => {
+            if refuse.is_some_and(|w| r.headers.get("user-agent").is_some_and(|ua| ua.contains(w))) {
+                return Some(Reply { status: 403, ctype: "text/plain", body: Vec::new() });
+            }
+            ok("video/mp4", if r.path == "/v" { video.clone() } else { audio.clone() })
+        }
+        _ => None,
+    })
+}
+
+fn joined(video: &[u8], audio: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    mux::mux(&mut [std::io::Cursor::new(video.to_vec()), std::io::Cursor::new(audio.to_vec())], &mut out).unwrap();
+    out
+}
+
+fn video_req(info: &downlite_lib::engine::manager::VideoInfo, option: &str) -> VideoRequest {
+    serde_json::from_value(serde_json::json!({
+        "source": info.source, "url": info.url, "page": info.page, "option": option, "fileName": null, "saveDir": null, "start": true
+    }))
+    .unwrap()
+}
+
+const WATCH: &str = "https://www.youtube.com/watch?v=D9FwgI3WX5s";
+
+#[tokio::test(flavor = "multi_thread")]
+async fn youtube_video_is_listed_downloaded_in_parts_and_joined_into_one_mp4() {
+    let (video, audio) = tube_tracks();
+    let srv = serve(tube_server(video.clone(), audio.clone(), None), 0).await;
+    let dir = temp_dir("tube");
+    let mgr = manager(&dir);
+    mgr.set_tube_host(Some(srv.base.clone()));
+
+    // the browser's cookies come along with the page address; they must go nowhere
+    let browser = vec![("Cookie".to_string(), "SID=secret".to_string())];
+    let info = mgr.video_info("https://youtu.be/D9FwgI3WX5s?si=x", &browser, Some("page"), Some("(3) A test - YouTube")).await.unwrap();
+    assert_eq!((info.source.as_str(), info.url.as_str(), info.title.as_str(), info.duration), ("youtube", WATCH, "A test: video?", 10.0));
+    let ids: Vec<&str> = info.options.iter().map(|o| o.id.as_str()).collect();
+    assert_eq!(ids, vec!["299+140", "140"], "the WebM is not offered");
+    assert_eq!(info.options[0].size, Some((video.len() + audio.len()) as u64));
+
+    let mut req = video_req(&info, "299+140");
+    req.headers = browser;
+    let d = mgr.add_video(req).await.unwrap().remove(0);
+    assert_eq!((d.stream.as_deref(), d.file_name.as_str()), (Some("youtube"), "A test_ video_.mp4"));
+    let d = wait_for(&mgr, &d.id, 30, |d| d.status == Status::Completed).await;
+    let path = PathBuf::from(&d.save_dir).join(&d.file_name);
+    let got = std::fs::read(&path).unwrap();
+    assert!(got == joined(&video, &audio), "the file is the two tracks joined");
+    assert_eq!(d.total_size, Some(got.len() as u64));
+    assert!(!PathBuf::from(format!("{}.parts", path.display())).exists(), "the parts are cleaned up");
+
+    // 3 parts of the picture, 1 of the sound, each asked for as a range, with no cookie
+    let log = srv.log.lock().unwrap().clone();
+    let media: Vec<&Req> = log.iter().filter(|r| r.path == "/v" || r.path == "/a").collect();
+    assert_eq!((media.iter().filter(|r| r.path == "/v").count(), media.iter().filter(|r| r.path == "/a").count()), (3, 1));
+    assert!(media.iter().all(|r| r.range.is_some_and(|(a, b)| b - a < 2 * 1024 * 1024)));
+    assert!(log.iter().all(|r| !r.headers.contains_key("cookie")), "the browser's cookies stay out of it");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn youtube_sound_alone_and_a_stopped_download_that_carries_on() {
+    let (video, audio) = tube_tracks();
+    let srv = serve(tube_server(video.clone(), audio.clone(), None), 1_500_000).await;
+    let dir = temp_dir("tube-resume");
+    let mgr = manager(&dir);
+    mgr.set_tube_host(Some(srv.base.clone()));
+    let info = mgr.video_info(WATCH, &[], None, None).await.unwrap();
+
+    let d = mgr.add_video(video_req(&info, "299+140")).await.unwrap().remove(0);
+    // stop once a part is in, then carry on: the finished parts are not fetched again
+    let parts = PathBuf::from(format!("{}.parts", PathBuf::from(&d.save_dir).join(&d.file_name).display()));
+    let on_disk = || std::fs::read_dir(&parts).map(|r| r.flatten().filter(|e| e.path().extension().is_none()).count()).unwrap_or(0);
+    wait_for(&mgr, &d.id, 30, |_| on_disk() >= 1).await;
+    mgr.pause(&d.id).unwrap();
+    wait_for(&mgr, &d.id, 10, |d| d.status == Status::Paused).await;
+    let before = srv.total();
+    mgr.start(&d.id).unwrap();
+    let d = wait_for(&mgr, &d.id, 60, |d| d.status == Status::Completed).await;
+    assert!(std::fs::read(PathBuf::from(&d.save_dir).join(&d.file_name)).unwrap() == joined(&video, &audio));
+    let again = srv.log.lock().unwrap()[before..].iter().filter(|r| r.path == "/v" || r.path == "/a").count();
+    assert!((1..4).contains(&again), "only the missing parts were fetched after Resume, got {again} requests");
+
+    let a = mgr.add_video(video_req(&info, "140")).await.unwrap().remove(0);
+    assert!(a.file_name.ends_with(".m4a"));
+    let a = wait_for(&mgr, &a.id, 30, |d| d.status == Status::Completed).await;
+    let got = std::fs::read(PathBuf::from(&a.save_dir).join(&a.file_name)).unwrap();
+    let mut want = Vec::new();
+    mux::mux(&mut [std::io::Cursor::new(audio.clone())], &mut want).unwrap();
+    assert!(got == want);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn youtube_files_refused_for_one_app_are_asked_for_as_the_next() {
+    let (video, audio) = tube_tracks();
+    // the first client's files answer 403: the second one's are served
+    let srv = serve(tube_server(video.clone(), audio.clone(), Some("Macintosh")), 0).await;
+    let dir = temp_dir("tube-403");
+    let mgr = manager(&dir);
+    mgr.set_tube_host(Some(srv.base.clone()));
+    let info = mgr.video_info(WATCH, &[], None, None).await.unwrap();
+    let d = mgr.add_video(video_req(&info, "299+140")).await.unwrap().remove(0);
+    let d = wait_for(&mgr, &d.id, 30, |d| d.status == Status::Completed).await;
+    assert!(std::fs::read(PathBuf::from(&d.save_dir).join(&d.file_name)).unwrap() == joined(&video, &audio));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn youtube_says_no_in_its_own_words() {
+    let srv = serve(
+        handler(|r| match r.path.as_str() {
+            "/youtubei/v1/player" => text("application/json", r#"{"playabilityStatus":{"status":"ERROR","reason":"Video unavailable"}}"#),
+            _ => None,
+        }),
+        0,
+    )
+    .await;
+    let dir = temp_dir("tube-no");
+    let mgr = manager(&dir);
+    mgr.set_tube_host(Some(srv.base.clone()));
+    let e = mgr.video_info(WATCH, &[], None, None).await.unwrap_err();
+    assert_eq!(e, "YouTube says: Video unavailable");
+    assert_eq!(srv.hits("/youtubei/v1/player"), 1, "a refusal about the video is not asked again as another app");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_page_with_a_video_in_it_gives_the_video_not_the_page() {
+    let clip = pseudo(77, 300_000);
+    let (c2, master) = (clip.clone(), "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=800000,RESOLUTION=640x360\nlow.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=2500000,RESOLUTION=1280x720\nhigh.m3u8\n");
+    let media = "#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXTINF:4,\ns0.ts\n#EXTINF:4,\ns1.ts\n#EXT-X-ENDLIST\n";
+    let srv = serve(
+        handler(move |r| match r.path.as_str() {
+            "/watch/file" => text("text/html", r#"<html><video controls src="/media/clip.mp4?t=1&amp;k=2"></video></html>"#),
+            "/watch/stream" => text("text/html", r#"<script>player.setup({"file":"\/hls\/master.m3u8"})</script>"#),
+            "/watch/nothing" => text("text/html", "<html><p>Words only</p></html>"),
+            "/media/clip.mp4" => {
+                // the file server wants to know which page sent the visitor
+                if r.headers.get("referer").is_some_and(|x| x.ends_with("/watch/file")) { ok("video/mp4", c2.clone()) } else { Some(Reply { status: 403, ctype: "text/plain", body: Vec::new() }) }
+            }
+            "/hls/master.m3u8" => text("application/vnd.apple.mpegurl", master),
+            "/hls/low.m3u8" | "/hls/high.m3u8" => text("application/vnd.apple.mpegurl", media),
+            p if p.starts_with("/hls/s") => ok("video/mp2t", pseudo(5, 40_000)),
+            _ => None,
+        }),
+        0,
+    )
+    .await;
+    let dir = temp_dir("page");
+    let mgr = manager(&dir);
+
+    let info = mgr.video_info(&srv.url("/watch/file"), &[], Some("page"), Some("My clip")).await.unwrap();
+    assert_eq!((info.source.as_str(), info.url.clone(), info.page.clone()), ("file", srv.url("/media/clip.mp4?t=1&k=2"), Some(srv.url("/watch/file"))));
+    assert_eq!((info.title.as_str(), info.options.len(), info.options[0].size), ("My clip", 1, Some(300_000)));
+    let mut req = video_req(&info, "0");
+    req.file_name = Some("My clip".into());
+    let d = mgr.add_video(req).await.unwrap().remove(0);
+    assert_eq!(d.file_name, "My clip.mp4");
+    let d = wait_for(&mgr, &d.id, 20, |d| d.status == Status::Completed).await;
+    assert!(std::fs::read(PathBuf::from(&d.save_dir).join(&d.file_name)).unwrap() == clip);
+
+    let info = mgr.video_info(&srv.url("/watch/stream"), &[], Some("page"), None).await.unwrap();
+    assert_eq!((info.source.as_str(), info.url.clone()), ("hls", srv.url("/hls/master.m3u8")));
+    assert_eq!(info.options.iter().map(|o| o.height).collect::<Vec<_>>(), vec![720, 360]);
+    let made = mgr.add_video(video_req(&info, "1")).await.unwrap();
+    let d = wait_for(&mgr, &made[0].id, 20, |d| d.status == Status::Completed).await;
+    assert_eq!(std::fs::metadata(PathBuf::from(&d.save_dir).join(&d.file_name)).unwrap().len(), 80_000);
+    assert_eq!(srv.hits("/hls/low.m3u8"), 2, "the quality that was picked: read when it was added, and when it ran");
+
+    let e = mgr.video_info(&srv.url("/watch/nothing"), &[], Some("page"), None).await.unwrap_err();
+    assert_eq!(e, "DownLite found no video it can save on this page");
+    let _ = std::fs::remove_dir_all(&dir);
+}

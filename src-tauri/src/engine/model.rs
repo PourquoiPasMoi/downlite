@@ -85,8 +85,8 @@ pub struct DownloadRecord {
     /// login itself is never stored here, see `creds`.
     #[serde(default)]
     pub auth_host: Option<String>,
-    /// Set for a stream (HLS, DASH) or a page handled by yt-dlp: the download
-    /// is made of parts or run by another program instead of range requests.
+    /// Set for a stream (HLS, DASH) or a YouTube video: the download is made
+    /// of parts instead of range requests on one file.
     #[serde(default)]
     pub stream: Option<StreamTask>,
 }
@@ -95,9 +95,9 @@ pub struct DownloadRecord {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct StreamTask {
-    /// hls | dash | ytdlp
+    /// hls | dash | youtube
     pub kind: String,
-    /// hls: the media playlist; dash: the representation id; ytdlp: the format id
+    /// hls: the media playlist; dash: the representation id; youtube: the files chosen, "299+140"
     pub source: String,
     /// video | audio
     pub role: String,
@@ -111,6 +111,8 @@ pub struct StreamTask {
     pub bandwidth: u64,
     /// A sentence for the details panel ("The sound is saved as a second file...").
     pub note: Option<String>,
+    /// youtube: which exact files the saved parts came from.
+    pub mark: String,
 }
 
 impl StreamTask {
@@ -187,7 +189,7 @@ pub struct DownloadView {
     /// The expected checksum is being computed right now.
     pub hash_checking: bool,
     pub speed_limit_kbps: u64,
-    /// hls | dash | ytdlp for a stream, else None.
+    /// hls | dash | youtube for a stream, else None.
     pub stream: Option<String>,
     /// video | audio, for a stream.
     pub role: Option<String>,
@@ -300,16 +302,6 @@ pub struct Settings {
     /// Speed limits that change with the time of day.
     pub bandwidth: Bandwidth,
     pub proxy: ProxySettings,
-    pub ytdlp: YtdlpSettings,
-}
-
-/// The optional yt-dlp helper for pages DownLite cannot read itself.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
-pub struct YtdlpSettings {
-    pub enabled: bool,
-    /// Full path of yt-dlp.exe; empty means the copy DownLite keeps in its own data folder.
-    pub path: String,
 }
 
 pub const PROXY_MODES: [&str; 3] = ["none", "system", "manual"];
@@ -473,7 +465,6 @@ impl Default for Settings {
             schedule: Schedule::default(),
             bandwidth: Bandwidth::default(),
             proxy: ProxySettings::default(),
-            ytdlp: YtdlpSettings::default(),
         }
     }
 }
