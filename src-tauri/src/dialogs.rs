@@ -7,6 +7,17 @@ use std::path::PathBuf;
 /// `owner` is the window handle the dialog belongs to (0 for none).
 #[cfg(windows)]
 pub fn pick_file(owner: isize, save: bool, title: &str, default_name: &str) -> Result<Option<PathBuf>, String> {
+    pick(owner, save, title, default_name, ["DownLite backup (*.json)", "*.json"], "json")
+}
+
+/// "Open" for a program file (yt-dlp.exe).
+#[cfg(windows)]
+pub fn pick_exe(owner: isize, title: &str) -> Result<Option<PathBuf>, String> {
+    pick(owner, false, title, "", ["Programs (*.exe)", "*.exe"], "exe")
+}
+
+#[cfg(windows)]
+fn pick(owner: isize, save: bool, title: &str, default_name: &str, kind: [&str; 2], def_ext: &str) -> Result<Option<PathBuf>, String> {
     use std::os::windows::ffi::OsStringExt;
     use windows_sys::Win32::UI::Controls::Dialogs::{
         CommDlgExtendedError, GetOpenFileNameW, GetSaveFileNameW, OFN_EXPLORER, OFN_FILEMUSTEXIST, OFN_HIDEREADONLY,
@@ -19,7 +30,7 @@ pub fn pick_file(owner: isize, save: bool, title: &str, default_name: &str) -> R
 
     // "JSON files\0*.json\0All files\0*.*\0\0"
     let mut filter: Vec<u16> = Vec::new();
-    for part in ["DownLite backup (*.json)", "*.json", "All files", "*.*"] {
+    for part in [kind[0], kind[1], "All files", "*.*"] {
         filter.extend(part.encode_utf16());
         filter.push(0);
     }
@@ -30,7 +41,7 @@ pub fn pick_file(owner: isize, save: bool, title: &str, default_name: &str) -> R
         *slot = ch;
     }
     let title = wide(title);
-    let ext = wide("json");
+    let ext = wide(def_ext);
 
     // SAFETY: every pointer in the struct outlives the call, and the struct
     // is zero-initialised before the fields we use are set.
@@ -60,6 +71,11 @@ pub fn pick_file(owner: isize, save: bool, title: &str, default_name: &str) -> R
     }
     let len = file.iter().position(|&c| c == 0).unwrap_or(file.len());
     Ok(Some(PathBuf::from(std::ffi::OsString::from_wide(&file[..len]))))
+}
+
+#[cfg(not(windows))]
+pub fn pick_exe(_owner: isize, _title: &str) -> Result<Option<PathBuf>, String> {
+    Err("File dialogs are only available on Windows".into())
 }
 
 #[cfg(not(windows))]

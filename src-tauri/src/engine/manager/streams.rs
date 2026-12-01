@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use super::*;
 use crate::engine::model::StreamTask;
 use crate::engine::resolve::{self, Manifest, Track};
+use crate::engine::ytdlp::{self, Release, YtInfo, YtStatus};
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -59,6 +60,18 @@ fn yes() -> bool {
     true
 }
 
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct YtRequest {
+    pub url: String,
+    #[serde(default)]
+    pub headers: Vec<(String, String)>,
+    pub format_id: String,
+    pub file_name: Option<String>,
+    pub save_dir: Option<String>,
+    #[serde(default = "yes")]
+    pub start: bool,
+}
 
 /// File extensions a stream's name may already carry; the right one replaces it.
 const MEDIA_EXTS: [&str; 12] = ["ts", "mp4", "m4v", "mkv", "webm", "m4a", "aac", "mp3", "mov", "m3u8", "mpd", "mts"];
@@ -72,6 +85,137 @@ fn stem_of(name: &str) -> String {
 }
 
 impl DownloadManager {
+    /// The yt-dlp.exe to use: the one typed, the one in the settings, or the
+    /// copy kept in DownLite's own data folder.
+    pub fn ytdlp_exe(&self, typed: Option<&str>) -> PathBuf {
+        let chosen = typed.map(str::trim).filter(|p| !p.is_empty()).map(str::to_string).unwrap_or_else(|| self.settings().ytdlp.path.trim().to_string());
+        if !chosen.is_empty() {
+            return PathBuf::from(chosen);
+        }
+        self.records_path.parent().map(Path::to_path_buf).unwrap_or_default().join(ytdlp::EXE_NAME)
+    }
+
+    pub fn ytdlp_status(&self, typed: Option<&str>) -> YtStatus {
+        let p = self.ytdlp_exe(typed);
+        YtStatus { found: p.is_file(), path: p.to_string_lossy().to_string() }
+    }
+
+    /// Run `yt-dlp --version`.
+    pub async fn ytdlp_check(&self, typed: Option<&str>) -> Result<String, String> {
+        ytdlp::version(&self.ytdlp_exe(typed)).await
+    }
+
+    /// Look up the latest official release: its version and size, so the
+    /// person sees how much would be downloaded. Nothing is downloaded.
+    pub async fn ytdlp_release(&self) -> Result<Release, String> {
+        let api = self.ytdlp_api.lock().unwrap().clone();
+        ytdlp::release(&self.client(), api.as_deref()).await
+    }
+
+    /// Download that release into DownLite's data folder. Only called after
+    /// the person has seen the size and said yes.
+    pub async fn ytdlp_install(&self, progress: impl Fn(u64, u64)) -> Result<String, String> {
+        let rel = self.ytdlp_release().await?;
+        let target = self.records_path.parent().map(Path::to_path_buf).unwrap_or_default().join(ytdlp::EXE_NAME);
+        ytdlp::install(&self.client(), &rel, &target, progress).await?;
+        Ok(target.to_string_lossy().to_string())
+    }
+
+    /// Tests point the release lookup at a local server.
+    #[doc(hidden)]
+    pub fn set_ytdlp_api(&self, url: Option<String>) {
+        *self.ytdlp_api.lock().unwrap() = url;
+    }
+
+    fn ytdlp_ready(&self) -> Result<PathBuf, String> {
+        if !self.settings().ytdlp.enabled {
+            return Err("yt-dlp is switched off. Turn it on in Settings, Videos".into());
+        }
+        let exe = self.ytdlp_exe(None);
+        if !exe.is_file() {
+            return Err(format!("yt-dlp was not found at {}. Choose it in Settings, Videos", exe.display()));
+        }
+        Ok(exe)
+    }
+
+    fn ytdlp_proxy(&self) -> Option<String> {
+        let p = self.settings().proxy;
+        (p.mode == "manual" && !p.host.is_empty() && p.port != 0 && p.username.is_empty())
+            .then(|| format!("{}://{}:{}", if p.kind == "socks5" { "socks5h" } else { "http" }, p.host, p.port))
+    }
+
+    /// The formats yt-dlp lists for a page: single files only unless ffmpeg is there.
+    pub async fn ytdlp_formats(&self, url: &str, headers: &[(String, String)]) -> Result<YtInfo, String> {
+        let exe = self.ytdlp_ready()?;
+        if !(url.starts_with("http://") || url.starts_with("https://")) {
+            return Err("yt-dlp is for web addresses (http or https)".into());
+        }
+        let (title, duration, formats, ffmpeg) = ytdlp::list_formats(&exe, url.trim(), headers, self.ytdlp_proxy().as_deref()).await?;
+        let (_, dir) = self.resolve(&format!("{}.{}", sanitize_filename(&title), formats[0].ext));
+        Ok(YtInfo { title, duration, formats, ffmpeg, suggested_dir: dir.to_string_lossy().to_string() })
+    }
+
+    /// A page to download with yt-dlp, as a row like any other.
+    pub async fn add_ytdlp(self: &Arc<Self>, req: YtRequest) -> Result<DownloadView, String> {
+        self.ytdlp_ready()?;
+        let info = self.ytdlp_formats(&req.url, &req.headers).await?;
+        let format = info.formats.iter().find(|f| f.id == req.format_id).ok_or("That format is not in the list")?.clone();
+        let stem = req.file_name.as_deref().map(str::trim).filter(|n| !n.is_empty()).map(sanitize_filename).unwrap_or_else(|| sanitize_filename(&info.title));
+        let stem = stem_of(&stem);
+        let name = format!("{stem}.{}", format.ext);
+        let (category, default_dir) = self.resolve(&name);
+        let dir = req.save_dir.as_deref().map(str::trim).filter(|d| !d.is_empty()).map(PathBuf::from).unwrap_or(default_dir);
+        let job = {
+            let mut jobs = self.jobs.lock().unwrap();
+            let taken: Vec<String> = jobs
+                .values()
+                .filter_map(|j| {
+                    let r = j.rec.lock().unwrap();
+                    (r.status != Status::Completed && same_dir(Path::new(&r.save_dir), &dir)).then(|| r.file_name.clone())
+                })
+                .collect();
+            let name = unique_name(&dir, &name, &taken);
+            let rec = DownloadRecord {
+                id: uuid::Uuid::new_v4().to_string(),
+                url: req.url.trim().to_string(),
+                headers: req.headers.clone(),
+                file_name: name,
+                save_dir: dir.to_string_lossy().to_string(),
+                total_size: format.size,
+                resumable: true,
+                segments: Vec::new(),
+                status: if req.start { Status::Queued } else { Status::Paused },
+                error: None,
+                category,
+                created_at: now_ms(),
+                completed_at: None,
+                expected_hash: None,
+                hash_ok: None,
+                resume: false,
+                speed_limit_kbps: 0,
+                auth_host: None,
+                stream: Some(StreamTask {
+                    kind: "ytdlp".into(),
+                    source: format.id.clone(),
+                    role: String::new(),
+                    parts: 0,
+                    done: String::new(),
+                    duration: info.duration,
+                    bandwidth: 0,
+                    note: Some("yt-dlp downloads this page. Stop and Resume carry on from the part it saved".into()),
+                }),
+            };
+            let job = Job::new(rec.clone());
+            jobs.insert(rec.id.clone(), job.clone());
+            job
+        };
+        self.changed();
+        self.save_records();
+        if req.start {
+            self.pump();
+        }
+        Ok(view_of(&job))
+    }
 
     async fn manifest(
         &self,

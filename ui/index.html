@@ -287,6 +287,7 @@
       <div class="add-tools">
         <button type="button" id="add-torrent-file" class="btn ghost small-btn" title="Add a .torrent file from your computer"><svg class="i"><use href="#i-magnet"/></svg>Torrent file</button>
         <button type="button" id="add-import" class="btn ghost small-btn" title="Add the links in a text file, one per line"><svg class="i"><use href="#i-doc"/></svg>Import from file</button>
+        <button type="button" id="add-ytdlp-btn" class="btn ghost small-btn hidden" title="Let yt-dlp read this page and list the videos and sound files it offers"><svg class="i"><use href="#i-film"/></svg>Get with yt-dlp</button>
       </div>
       <input type="file" id="add-file" accept=".torrent" multiple hidden />
       <input type="file" id="add-import-file" accept=".txt,.text,.lst,.list,.csv,.url,text/plain" multiple hidden />
@@ -297,6 +298,10 @@
           <label>Quality <select id="add-quality"></select></label>
           <label class="check" id="add-audio-row"><input type="checkbox" id="add-audio" checked /><span id="add-audio-text"></span></label>
           <p class="muted small" id="add-audio-note"></p>
+        </div>
+        <div id="add-yt" class="hidden">
+          <label>Format <select id="add-ytformat"></select></label>
+          <p class="muted small" id="add-ytnote"></p>
         </div>
         <label id="add-hash-row">Expected checksum, optional <input id="add-hash" type="text" spellcheck="false" autocomplete="off" placeholder="SHA-256, SHA-1 or MD5, checked when the download finishes" /></label>
         <div class="meta mono" id="add-meta"></div>
@@ -442,6 +447,7 @@
         <button type="button" data-sec="downloads"><svg class="i"><use href="#i-download"/></svg><span>Downloads</span></button>
         <button type="button" data-sec="network"><svg class="i"><use href="#i-globe"/></svg><span>Network</span></button>
         <button type="button" data-sec="categories"><svg class="i"><use href="#i-tag"/></svg><span>Categories</span></button>
+        <button type="button" data-sec="videos"><svg class="i"><use href="#i-film"/></svg><span>Videos</span></button>
         <button type="button" data-sec="torrents"><svg class="i"><use href="#i-magnet"/></svg><span>Torrents</span></button>
         <button type="button" data-sec="backup"><svg class="i"><use href="#i-package"/></svg><span>Export and import</span></button>
         <button type="button" data-sec="extension"><svg class="i"><use href="#i-puzzle"/></svg><span>Browser extension</span></button>
@@ -569,6 +575,25 @@
           <p class="muted small">A folder name makes a folder inside the download folder. A full path such as D:\Videos is used as it is. File types are written without the dot, separated by commas.</p>
         </section>
 
+        <section class="set-sec hidden" data-sec="videos">
+          <h3>Videos</h3>
+          <p class="muted">DownLite saves HLS (.m3u8) and DASH (.mpd) streams by itself, with no other program. For pages it cannot read, it can ask yt-dlp, a free tool you install yourself.</p>
+          <div class="set-group">
+            <label class="check"><input type="checkbox" id="yt-enabled" /> Use yt-dlp for sites DownLite can't read directly</label>
+          </div>
+          <div id="yt-body" class="hidden">
+            <label>yt-dlp.exe <span class="muted">(empty = the copy DownLite keeps in its own data folder)</span>
+              <span class="path-row"><input id="yt-path" type="text" spellcheck="false" autocomplete="off" placeholder="C:\Tools\yt-dlp.exe" /><button type="button" class="btn" id="yt-browse">Choose file</button></span>
+            </label>
+            <p class="muted small" id="yt-state"></p>
+            <div class="cat-bar">
+              <button type="button" class="btn" id="yt-get"><svg class="i"><use href="#i-download"/></svg><span>Download yt-dlp</span></button>
+              <button type="button" class="btn ghost" id="yt-check">Check it works</button>
+            </div>
+            <p class="muted small">Nothing is downloaded until you press the button, and it shows the size first. The file comes from github.com/yt-dlp/yt-dlp, the official release. Without ffmpeg, only formats that are one file (picture and sound together, or sound alone) are offered.</p>
+            <div id="yt-error" class="error hidden"></div>
+          </div>
+        </section>
 
         <section class="set-sec hidden" data-sec="torrents">
           <h3>Torrents</h3>

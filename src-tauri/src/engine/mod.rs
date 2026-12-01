@@ -12,5 +12,6 @@ pub mod segments;
 pub mod store;
 pub mod util;
 mod worker;
+pub mod ytdlp;
 
 pub use manager::DownloadManager;

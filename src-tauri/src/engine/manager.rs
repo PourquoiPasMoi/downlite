@@ -25,7 +25,7 @@ use super::util::{
 use super::worker::{self, RunError};
 
 mod streams;
-pub use streams::{ChoiceInfo, StreamInfo, StreamRequest};
+pub use streams::{ChoiceInfo, StreamInfo, StreamRequest, YtRequest};
 
 const USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 \
 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
@@ -192,6 +192,8 @@ pub struct DownloadManager {
     applied_limit: std::sync::atomic::AtomicU64,
     /// Minutes added to the clock when the speed schedule is read (tests only).
     clock_offset_min: std::sync::atomic::AtomicI64,
+    /// Where yt-dlp's release is looked up (tests point it at a local server).
+    ytdlp_api: Mutex<Option<String>>,
 }
 
 impl DownloadManager {
@@ -259,6 +261,7 @@ impl DownloadManager {
             retry_unit_ms: std::sync::atomic::AtomicU64::new(1000),
             applied_limit: std::sync::atomic::AtomicU64::new(start_limit),
             clock_offset_min: std::sync::atomic::AtomicI64::new(0),
+            ytdlp_api: Mutex::new(None),
         });
         mgr.spawn_ticker();
         mgr
@@ -635,6 +638,9 @@ impl DownloadManager {
                 let r = job.rec.lock().unwrap();
                 (r.part_path(), r.final_path(), r.status == Status::Completed, r.parts_dir())
             };
+            let mut ytdl = fin.clone().into_os_string();
+            ytdl.push(".ytdl");
+            let _ = std::fs::remove_file(ytdl); // yt-dlp's resume note
             let _ = std::fs::remove_file(part);
             let _ = std::fs::remove_dir_all(parts);
             if delete_file && completed {

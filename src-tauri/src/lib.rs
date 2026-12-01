@@ -411,6 +411,13 @@ pub fn run() {
                 .or_else(|_| app.path().home_dir().map(|h| h.join("Downloads")))?;
             let events = Box::new(HostEvents { app: app.handle().clone() });
             let mgr = DownloadManager::new(events, data_dir.clone(), downloads);
+            // A test build (not the released identifier) may look for yt-dlp's
+            // release on a local server instead of GitHub; the real app never reads this.
+            if app.config().identifier != REAL_IDENTIFIER {
+                if let Ok(api) = std::env::var("DOWNLITE_YTDLP_API") {
+                    mgr.set_ytdlp_api(Some(api));
+                }
+            }
             app.manage(mgr.clone());
             app.manage(TorrentHub::new(app.handle().clone(), data_dir));
             mgr.start_resumed();
@@ -473,6 +480,13 @@ pub fn run() {
             commands::probe_url,
             commands::inspect_stream,
             commands::add_stream,
+            commands::ytdlp_status,
+            commands::ytdlp_pick,
+            commands::ytdlp_release,
+            commands::ytdlp_install,
+            commands::ytdlp_check,
+            commands::ytdlp_formats,
+            commands::add_ytdlp,
             commands::add_download,
             commands::list_downloads,
             commands::start_download,

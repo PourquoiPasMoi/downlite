@@ -7,6 +7,13 @@ const api = {
   probe: (url, headers, login) => invoke("probe_url", { url, headers, login }),
   inspectStream: (url, headers, login) => invoke("inspect_stream", { url, headers, login }),
   addStream: (request) => invoke("add_stream", { request }),
+  ytdlpStatus: (path) => invoke("ytdlp_status", { path }),
+  ytdlpPick: () => invoke("ytdlp_pick"),
+  ytdlpRelease: () => invoke("ytdlp_release"),
+  ytdlpInstall: () => invoke("ytdlp_install"),
+  ytdlpCheck: (path) => invoke("ytdlp_check", { path }),
+  ytdlpFormats: (url, headers) => invoke("ytdlp_formats", { url, headers }),
+  addYtdlp: (request) => invoke("add_ytdlp", { request }),
   add: (url, fileName, saveDir, start, headers, expectedHash, login) =>
     invoke("add_download", { url, fileName, saveDir, start, headers, expectedHash, login }),
   setLogin: (id, login) => invoke("set_download_login", { id, login }),
@@ -62,6 +69,7 @@ const api = {
 // (a sleep or shut down is counting down),
 // "external:add" (from the browser, the clipboard or a second launch) and
 // "torrent:choose" (a torrent with several files was added: pick the files),
+// "ytdlp:progress" (the yt-dlp download from the settings screen).
 
 const $ = (s) => document.querySelector(s);
 const $$ = (s) => [...document.querySelectorAll(s)];
@@ -494,6 +502,7 @@ function renderDetails() {
   setText($("#d-resume-label"), torrent ? "Peers" : "Resume");
   setText($("#d-resume"), torrent
     ? `${d.connections} connected · ${d.seeds} seeds · ${d.peersSeen} found`
+    : d.stream === "ytdlp" ? "Supported: yt-dlp carries on from the part it saved"
     : d.stream ? "Supported: every finished part is kept, so a stopped download carries on from there"
     : d.resumable ? "Supported" : "Not supported, one connection, restarts from zero");
   setShown($("#d-note-label"), !!d.note);
@@ -535,6 +544,7 @@ function renderDetails() {
   const some = torrent && d.filesTotal > n ? `${n} of ${d.filesTotal} files` : `${n} file${n === 1 ? "" : "s"}`;
   setText($("#d-conns"), torrent
     ? `${some}${isActive(d) ? ` · ${d.connections} peers` : ""}`
+    : d.stream === "ytdlp" ? (isActive(d) ? "yt-dlp is downloading" : "yt-dlp")
     : d.stream ? (isActive(d) ? `${d.connections} connections` : "Downloaded in parts")
     : isActive(d) ? `${d.connections} connections · ${n} segments` : `${n} segments`);
   setText($("#d-progress"), total ? `${fmtBytes(d.downloaded)} · ${percent(d).toFixed(1)}%` : fmtBytes(d.downloaded));
@@ -1157,6 +1167,7 @@ let addHeaders = null;   // Cookie/Referer/User-Agent from the browser
 let addKind = null;      // what the browser extension found: hls | dash | media
 let addTitle = null;     // the title of the page it was found on
 let streamInfo = null;   // the qualities of the checked stream address
+let ytInfo = null;       // the formats yt-dlp listed for the checked address
 
 function urlsFromBox() {
   return $("#add-urls").value.split(/\s+/).map((s) => s.trim()).filter(Boolean);
@@ -1218,6 +1229,7 @@ async function openAdd({ url = "", headers = null, fileName = null, fromBrowser 
   }
   if (!dlgAdd.open) dlgAdd.showModal();
   $("#add-urls").focus();
+  syncYtButton();
   if (urlsFromBox().length === 1) {
     const info = await checkLink();
     if (info && fileName) $("#add-name").value = fileName;
@@ -1233,6 +1245,7 @@ $("#add-urls").addEventListener("input", () => {
   addTitle = null;
   resetStream();
   $("#add-info").classList.add("hidden");
+  syncYtButton();
 });
 
 // ---------- streams (HLS, DASH) and yt-dlp in the add dialog ----------
@@ -1246,7 +1259,9 @@ function fmtLength(s) {
 }
 function resetStream() {
   streamInfo = null;
+  ytInfo = null;
   $("#add-stream").classList.add("hidden");
+  $("#add-yt").classList.add("hidden");
   $("#add-info").classList.remove("stream", "ytdlp");
 }
 function showChoice() {
@@ -1327,6 +1342,52 @@ async function checkLink() {
 }
 $("#add-check").onclick = checkLink;
 
+// yt-dlp: "Get with yt-dlp" appears for one web address when the setting is on.
+function syncYtButton() {
+  const urls = urlsFromBox();
+  const on = !!state.settings?.ytdlp?.enabled && urls.length === 1 && /^https?:\/\//i.test(urls[0]) && !isStreamUrl(urls[0]) && !isTorrentSource(urls[0]);
+  $("#add-ytdlp-btn").classList.toggle("hidden", !on);
+}
+function ytExt() {
+  return ytInfo?.formats[$("#add-ytformat").selectedIndex]?.ext ?? "";
+}
+$("#add-ytformat").addEventListener("change", () => {
+  const ext = ytExt();
+  if (ext) $("#add-name").value = $("#add-name").value.replace(/\.[A-Za-z0-9]{2,5}$/, "") + "." + ext;
+});
+$("#add-ytdlp-btn").onclick = async () => {
+  const b = $("#add-ytdlp-btn");
+  const url = urlsFromBox()[0];
+  addError("");
+  b.disabled = true;
+  const label = b.lastChild.textContent;
+  b.lastChild.textContent = "Asking yt-dlp";
+  try {
+    const info = await api.ytdlpFormats(url, addHeaders);
+    resetStream();
+    ytInfo = info;
+    probed = { ytdlp: true };
+    $("#add-ytformat").replaceChildren(...info.formats.map((f) => {
+      const o = document.createElement("option");
+      o.textContent = f.label;
+      return o;
+    }));
+    $("#add-name").value = `${fileSafe(info.title) || "video"}.${info.formats[0].ext}`;
+    $("#add-dir").value = info.suggestedDir;
+    $("#add-meta").textContent = `Found by yt-dlp${info.duration ? ` · ${fmtLength(info.duration)}` : ""}`;
+    setText($("#add-ytnote"), info.ffmpeg
+      ? "ffmpeg was found, so a picture and its sound can be merged into one file."
+      : "ffmpeg was not found, so only formats that are one file are listed: picture and sound together, or sound alone.");
+    $("#add-info").classList.add("ytdlp");
+    $("#add-yt").classList.remove("hidden");
+    $("#add-info").classList.remove("hidden");
+  } catch (e) {
+    addError(String(e));
+  } finally {
+    b.disabled = false;
+    b.lastChild.textContent = label;
+  }
+};
 /** A list of links with stream addresses among them: each stream in its best quality, with its sound. */
 async function addBestStream(url, start) {
   const info = await api.inspectStream(url, addHeaders, null);
@@ -1436,7 +1497,11 @@ async function submitAdd(start) {
   addError("");
   const failures = [];
   try {
-    if (urls.length === 1 && streamInfo) {
+    if (urls.length === 1 && ytInfo && $("#add-info").classList.contains("ytdlp")) {
+      const f = ytInfo.formats[Math.max(0, $("#add-ytformat").selectedIndex)];
+      const d = await api.addYtdlp({ url: urls[0], headers: addHeaders ?? [], formatId: f.id, fileName: $("#add-name").value, saveDir: $("#add-dir").value, start });
+      state.selected = d.id;
+    } else if (urls.length === 1 && streamInfo) {
       const withAudio = !$("#add-audio-row").classList.contains("hidden") && $("#add-audio").checked;
       const made = await withLogin((login) => api.addStream({
         url: urls[0], headers: addHeaders ?? [], choice: Math.max(0, $("#add-quality").selectedIndex),
@@ -1659,6 +1724,7 @@ function fillSettings(s) {
   fillCategories(s);
   fillBandwidth(s);
   fillProxy(s);
+  fillYtdlp(s);
   renderTorrentDir();
   $("#s-error").classList.add("hidden");
 }
@@ -2025,10 +2091,12 @@ $("#s-save").onclick = async () => {
       categories: collectCategories(),
       bandwidth: collectBandwidth(),
       proxy: collectProxy(),
+      ytdlp: collectYtdlp(),
       generalFolder: $("#s-general-folder").value.trim(),
       torrentFolder: $("#s-torrent-folder").value.trim(),
     });
     applyCategories();
+    syncYtButton();
     dlgSet.close();
     toast("Settings saved");
   } catch (e) {
@@ -2037,6 +2105,101 @@ $("#s-save").onclick = async () => {
   }
 };
 
+// ---------- settings: videos (yt-dlp) ----------
+function fillYtdlp(s) {
+  const y = s.ytdlp ?? {};
+  $("#yt-enabled").checked = !!y.enabled;
+  $("#yt-path").value = y.path || "";
+  $("#yt-body").classList.toggle("hidden", !y.enabled);
+  $("#yt-error").classList.add("hidden");
+  resetYtGet();
+  renderYtState();
+}
+function collectYtdlp() {
+  return { enabled: $("#yt-enabled").checked, path: $("#yt-path").value.trim() };
+}
+async function renderYtState() {
+  const st = await guard(api.ytdlpStatus($("#yt-path").value.trim()));
+  if (!st) return;
+  setText($("#yt-state"), st.found
+    ? `Found: ${st.path}`
+    : `Not found: ${st.path}. Choose the file, or download it with the button below.`);
+}
+function ytError(msg) {
+  setText($("#yt-error"), msg || "");
+  $("#yt-error").classList.toggle("hidden", !msg);
+}
+$("#yt-enabled").onchange = () => {
+  $("#yt-body").classList.toggle("hidden", !$("#yt-enabled").checked);
+  ytError("");
+  renderYtState();
+};
+$("#yt-path").addEventListener("change", renderYtState);
+$("#yt-browse").onclick = async () => {
+  const p = await guard(api.ytdlpPick());
+  if (p) { $("#yt-path").value = p; ytError(""); renderYtState(); }
+};
+$("#yt-check").onclick = async () => {
+  ytError("");
+  const b = $("#yt-check");
+  b.disabled = true;
+  try {
+    const v = await api.ytdlpCheck($("#yt-path").value.trim());
+    toast(`yt-dlp works, version ${v}`);
+  } catch (e) {
+    ytError(String(e));
+  } finally {
+    b.disabled = false;
+  }
+};
+// Downloading yt-dlp takes two presses: the first looks up the size and shows
+// it, the second downloads. Nothing is fetched without the second one.
+let ytArmed = false;
+function resetYtGet() {
+  ytArmed = false;
+  const b = $("#yt-get");
+  b.classList.remove("primary");
+  b.disabled = false;
+  b.querySelector("span").textContent = "Download yt-dlp";
+}
+$("#yt-get").onclick = async () => {
+  const b = $("#yt-get");
+  const label = b.querySelector("span");
+  ytError("");
+  if (!ytArmed) {
+    b.disabled = true;
+    label.textContent = "Looking up the size";
+    try {
+      const r = await api.ytdlpRelease();
+      ytArmed = true;
+      b.classList.add("primary");
+      label.textContent = `Download ${fmtBytes(r.size)} from github.com/yt-dlp (${r.version})`;
+    } catch (e) {
+      ytError(String(e));
+      resetYtGet();
+    } finally {
+      b.disabled = false;
+    }
+    return;
+  }
+  b.disabled = true;
+  label.textContent = "Downloading";
+  try {
+    const path = await api.ytdlpInstall();
+    $("#yt-path").value = path;
+    toast("yt-dlp downloaded. Press Save to use it");
+    renderYtState();
+  } catch (e) {
+    ytError(String(e));
+  } finally {
+    resetYtGet();
+  }
+};
+listen("ytdlp:progress", (e) => {
+  const { done, total } = e.payload;
+  if (!ytArmed) return;
+  $("#yt-get").querySelector("span").textContent = total ? `Downloading ${fmtBytes(done)} of ${fmtBytes(total)}` : `Downloading ${fmtBytes(done)}`;
+});
 
 // ---------- keyboard ----------
 document.addEventListener("keydown", (e) => {

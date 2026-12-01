@@ -300,8 +300,17 @@ pub struct Settings {
     /// Speed limits that change with the time of day.
     pub bandwidth: Bandwidth,
     pub proxy: ProxySettings,
+    pub ytdlp: YtdlpSettings,
 }
 
+/// The optional yt-dlp helper for pages DownLite cannot read itself.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct YtdlpSettings {
+    pub enabled: bool,
+    /// Full path of yt-dlp.exe; empty means the copy DownLite keeps in its own data folder.
+    pub path: String,
+}
 
 pub const PROXY_MODES: [&str; 3] = ["none", "system", "manual"];
 pub const PROXY_KINDS: [&str; 3] = ["http", "https", "socks5"];
@@ -464,6 +473,7 @@ impl Default for Settings {
             schedule: Schedule::default(),
             bandwidth: Bandwidth::default(),
             proxy: ProxySettings::default(),
+            ytdlp: YtdlpSettings::default(),
         }
     }
 }
