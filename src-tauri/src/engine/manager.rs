@@ -10,8 +10,8 @@ use tokio_util::sync::CancellationToken;
 
 use super::limiter::Limiter;
 use super::model::{
-    default_categories, DownloadRecord, DownloadView, ProbeInfo, SegmentView, Settings, Status, CATEGORY_ICONS,
-    GENERAL,
+    default_categories, DownloadRecord, DownloadView, ProbeInfo, SegmentView, Settings, Status, ACCENTS,
+    CATEGORY_ICONS, GENERAL, THEMES,
 };
 use super::probe::probe;
 use super::store;
@@ -681,6 +681,12 @@ fn view_of(job: &Job) -> DownloadView {
 fn clamp_settings(s: &mut Settings) {
     s.connections = s.connections.clamp(1, 32);
     s.max_active = s.max_active.clamp(1, 20);
+    if !THEMES.contains(&s.theme.as_str()) {
+        s.theme = "system".into();
+    }
+    if !ACCENTS.contains(&s.accent.as_str()) {
+        s.accent = "amber".into();
+    }
     s.seed_ratio = if s.seed_ratio.is_finite() { s.seed_ratio.clamp(0.0, 1000.0) } else { 0.0 };
     if !["none", "exit", "sleep", "shutdown"].contains(&s.schedule.on_complete.as_str()) {
         s.schedule.on_complete = "none".into();

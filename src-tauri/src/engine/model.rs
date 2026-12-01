@@ -119,6 +119,9 @@ pub const GENERAL: &str = "General";
 pub const TORRENTS: &str = "Torrents";
 /// Icons a category can use (the UI draws them from its own sprite).
 pub const CATEGORY_ICONS: [&str; 8] = ["tag", "package", "doc", "music", "app", "film", "file", "folder"];
+/// Colour themes and accents the UI knows.
+pub const THEMES: [&str; 3] = ["system", "dark", "light"];
+pub const ACCENTS: [&str; 6] = ["amber", "blue", "green", "violet", "rose", "teal"];
 
 /// A group of file types and where it is saved.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -203,6 +206,10 @@ pub struct Settings {
     pub general_folder: String,
     /// Folder of torrents.
     pub torrent_folder: String,
+    /// system | dark | light
+    pub theme: String,
+    /// One of `ACCENTS`.
+    pub accent: String,
     pub schedule: Schedule,
 }
 
@@ -253,6 +260,8 @@ impl Default for Settings {
             categories: default_categories(),
             general_folder: String::new(),
             torrent_folder: TORRENTS.into(),
+            theme: "system".into(),
+            accent: "amber".into(),
             schedule: Schedule::default(),
         }
     }
@@ -286,6 +295,7 @@ mod tests {
         assert_eq!(s.categories, default_categories());
         assert_eq!(s.torrent_folder, "Torrents");
         assert_eq!(s.general_folder, "");
+        assert_eq!((s.theme.as_str(), s.accent.as_str()), ("system", "amber"));
         assert!(s.schedule.enabled && s.schedule.stop_time == "07:00");
     }
 

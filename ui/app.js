@@ -1242,6 +1242,7 @@ $("#sc-save").onclick = async () => {
 // ---------- settings ----------
 const dlgSet = $("#dlg-settings");
 function fillSettings(s) {
+  showLook(s.theme, s.accent);
   $("#s-dir").value = s.downloadDir;
   $("#s-cat").checked = s.categorize;
   $("#s-conns").value = s.connections;
@@ -1269,6 +1270,35 @@ $("#btn-settings").onclick = async () => {
   openSection = "general";
   dlgSet.showModal();
 };
+// ---------- settings: theme and accent ----------
+// Choosing previews at once; Save keeps it, closing any other way goes back.
+let look = { theme: "system", accent: "amber" };
+function showLook(theme, accent) {
+  look = { theme, accent };
+  for (const b of $$("#s-theme button")) b.setAttribute("aria-checked", String(b.dataset.value === theme));
+  for (const b of $$("#s-accent button")) b.setAttribute("aria-checked", String(b.dataset.accent === accent));
+}
+function applyLook(theme, accent) {
+  Theme.apply(theme, accent);
+  Flow.draw(); // the chart reads the theme's greys when it draws
+}
+$("#s-theme").addEventListener("click", (e) => {
+  const b = e.target.closest("button");
+  if (!b) return;
+  showLook(b.dataset.value, look.accent);
+  applyLook(look.theme, look.accent);
+});
+$("#s-accent").addEventListener("click", (e) => {
+  const b = e.target.closest("button");
+  if (!b) return;
+  showLook(look.theme, b.dataset.accent);
+  applyLook(look.theme, look.accent);
+});
+dlgSet.addEventListener("close", () => {
+  const s = state.settings;
+  if (s) applyLook(s.theme, s.accent);
+});
+
 // ---------- settings: categories ----------
 const CAT_ICONS = ["tag", "package", "doc", "music", "app", "film", "file", "folder"];
 const catList = $("#cat-list");
@@ -1428,6 +1458,8 @@ $("#s-save").onclick = async () => {
       uploadLimitKbps: Math.max(0, Math.floor(Number($("#s-uplimit").value) || 0)),
       seedRatio: Math.max(0, Number($("#s-ratio").value) || 0),
       handleMagnets: $("#s-magnets").checked,
+      theme: look.theme,
+      accent: look.accent,
       categories: collectCategories(),
       generalFolder: $("#s-general-folder").value.trim(),
       torrentFolder: $("#s-torrent-folder").value.trim(),
@@ -1567,6 +1599,7 @@ listen("external:add", (e) => {
 (async () => {
   state.settings = await guard(api.getSettings());
   renderScheduleBadge();
+  if (state.settings) applyLook(state.settings.theme, state.settings.accent);
   applyCategories();
   await refresh();
   // magnet links / .torrent files the app was launched with
