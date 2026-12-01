@@ -398,7 +398,7 @@ button { font: inherit; color: inherit; }
 #btn-whendone[aria-expanded="true"] .ip-chev { transform: rotate(180deg); transform-origin: 12px 12px; }
 /* a sleep or shut down is counting down */
 .power-banner {
-  position: fixed; bottom: var(--sp-5); left: 50%; z-index: 70;
+  position: fixed; top: calc(var(--bar-h) + var(--sp-3)); left: 50%; z-index: 70;
   display: flex; align-items: center; gap: var(--sp-3);
   max-width: min(calc(560 * var(--u)), 90vw); padding: var(--sp-2) var(--sp-2) var(--sp-2) var(--sp-4);
   font-size: var(--fs-md); color: var(--text);

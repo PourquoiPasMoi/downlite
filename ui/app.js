@@ -263,7 +263,7 @@ function statusParts(d) {
       return { dot: false, text: "Connecting", pct: "", bar: true };
     case "seeding": return { dot: true, text: "Seeding", pct: "", bar: false };
     case "queued": return { dot: false, text: "Queued", pct: d.downloaded ? pct : "", bar: true };
-    case "waiting": return { dot: false, text: "Waiting for connection", pct: d.downloaded ? pct : "", bar: true };
+    case "waiting": return { dot: false, text: "Reconnecting", pct: d.downloaded ? pct : "", bar: true };
     case "paused": return { dot: false, text: isPending(d) ? "Choose files" : "Stopped", pct: d.totalSize && !isPending(d) ? pct : "", bar: !isPending(d) };
     case "completed": return { dot: true, text: "Complete", pct: "", bar: false };
     case "error": return { dot: true, text: "Failed", pct: "", bar: false };
