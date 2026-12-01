@@ -101,7 +101,7 @@ fn snapshot(app: &AppHandle) -> Option<Snapshot> {
                     seeding: false,
                 });
             }
-            Status::Queued => {
+            Status::Queued | Status::Waiting => {
                 snap.queued += 1;
                 snap.can_stop = true;
             }

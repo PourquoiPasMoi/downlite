@@ -15,6 +15,41 @@ pub struct Probe {
     pub category: String,
 }
 
+/// Why a probe failed: the network (worth trying again later) or an answer
+/// from the server (usually not).
+#[derive(Debug, Clone)]
+pub enum ProbeError {
+    /// Could not reach the server, or it did not answer.
+    Network(String),
+    /// The server answered with this status.
+    Status(StatusCode),
+    /// The address is not something we can download.
+    Invalid(String),
+}
+
+impl ProbeError {
+    /// Worth trying again after a while: no connection, or a server that is
+    /// busy or broken for now. A 404 or 403 will not get better by waiting.
+    pub fn is_transient(&self) -> bool {
+        match self {
+            ProbeError::Network(_) => true,
+            ProbeError::Status(s) => {
+                s.is_server_error() || *s == StatusCode::TOO_MANY_REQUESTS || *s == StatusCode::REQUEST_TIMEOUT
+            }
+            ProbeError::Invalid(_) => false,
+        }
+    }
+}
+
+impl std::fmt::Display for ProbeError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            ProbeError::Network(m) | ProbeError::Invalid(m) => f.write_str(m),
+            ProbeError::Status(s) => write!(f, "Server responded with {s}"),
+        }
+    }
+}
+
 /// Ask the server for the first byte. A `206` with a total in
 /// `Content-Range` means we can split the file into segments and resume.
 pub async fn probe(
@@ -22,20 +57,29 @@ pub async fn probe(
     url: &str,
     headers: &[(String, String)],
 ) -> Result<Probe, String> {
-    let parsed = Url::parse(url.trim()).map_err(|e| format!("Invalid URL: {e}"))?;
+    probe_typed(client, url, headers).await.map_err(|e| e.to_string())
+}
+
+/// `probe`, keeping the kind of failure.
+pub async fn probe_typed(
+    client: &Client,
+    url: &str,
+    headers: &[(String, String)],
+) -> Result<Probe, ProbeError> {
+    let parsed = Url::parse(url.trim()).map_err(|e| ProbeError::Invalid(format!("Invalid URL: {e}")))?;
     if !matches!(parsed.scheme(), "http" | "https") {
-        return Err("Only http and https links are supported".into());
+        return Err(ProbeError::Invalid("Only http and https links are supported".into()));
     }
 
     let req = with_headers(client.get(parsed.clone()), headers).header(RANGE, "bytes=0-0");
     let resp = tokio::time::timeout(std::time::Duration::from_secs(30), req.send())
         .await
-        .map_err(|_| "The server did not answer".to_string())?
-        .map_err(|e| format!("Could not connect: {}", describe(&e)))?;
+        .map_err(|_| ProbeError::Network("The server did not answer".to_string()))?
+        .map_err(|e| ProbeError::Network(format!("Could not connect: {}", describe(&e))))?;
 
     let status = resp.status();
     if !status.is_success() {
-        return Err(format!("Server responded with {status}"));
+        return Err(ProbeError::Status(status));
     }
 
     let headers = resp.headers();

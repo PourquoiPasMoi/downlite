@@ -380,8 +380,9 @@ pub fn run() {
                 .or_else(|_| app.path().home_dir().map(|h| h.join("Downloads")))?;
             let events = Box::new(HostEvents { app: app.handle().clone() });
             let mgr = DownloadManager::new(events, data_dir.clone(), downloads);
-            app.manage(mgr);
+            app.manage(mgr.clone());
             app.manage(TorrentHub::new(app.handle().clone(), data_dir));
+            mgr.start_resumed();
             *STARTUP_SOURCES.lock().unwrap() = torrent_args(std::env::args());
             build_tray(app)?;
             bridge::start(app.handle().clone());
@@ -497,7 +498,7 @@ pub fn run() {
     app.run(|handle, event| {
         if let tauri::RunEvent::Exit = event {
             if let Some(mgr) = handle.try_state::<Arc<DownloadManager>>() {
-                mgr.pause_all();
+                mgr.shutdown();
                 mgr.save_records();
             }
         }

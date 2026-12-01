@@ -176,9 +176,9 @@ const isTorrentSource = (s) => /^magnet:\?/i.test(s) || /^https?:\/\/[^?#\s]+\.t
 const isTorrentPath = (s) => /^[a-z]:\\.+\.torrent$/i.test(s) || /^\\\\.+\.torrent$/i.test(s);
 const isActive = (d) => ["connecting", "downloading"].includes(d.status);
 // a finished torrent can be resumed to share it, and stopped while it shares
-const canResume = (d) => ["paused", "error"].includes(d.status) && !(isPending(d) && d.status === "error")
+const canResume = (d) => ["paused", "error", "waiting"].includes(d.status) && !(isPending(d) && d.status === "error")
   || (isTorrent(d) && d.status === "completed" && !d.seeding);
-const canStop = (d) => (["queued", "connecting", "downloading"].includes(d.status) && !d.stopping) || !!d.seeding;
+const canStop = (d) => (["queued", "connecting", "downloading", "waiting"].includes(d.status) && !d.stopping) || !!d.seeding;
 function percent(d) {
   if (d.totalSize) return Math.min(100, (d.downloaded / d.totalSize) * 100);
   return d.status === "completed" ? 100 : 0;
@@ -202,7 +202,7 @@ function saveSort() {
   try { localStorage.setItem(SORT_STORE, JSON.stringify(state.sort)); } catch { /* not remembered */ }
 }
 const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
-const STATUS_RANK = { downloading: 0, connecting: 1, queued: 2, paused: 3, error: 4, completed: 5 };
+const STATUS_RANK = { downloading: 0, connecting: 1, waiting: 2, queued: 3, paused: 4, error: 5, completed: 6 };
 // negative: a before b, when sorting ascending
 const SORTERS = {
   name: (a, b) => collator.compare(a.fileName, b.fileName),
@@ -241,7 +241,7 @@ function matches(d, f) {
   if (f === "all") return true;
   if (f === "finished") return d.status === "completed";
   if (f === "unfinished") return d.status !== "completed";
-  if (f === "active") return isActive(d) || d.status === "queued";
+  if (f === "active") return isActive(d) || d.status === "queued" || d.status === "waiting";
   if (f.startsWith("cat:")) return catOf(d) === f.slice(4);
   return true;
 }
@@ -259,6 +259,7 @@ function statusParts(d) {
       return { dot: false, text: "Connecting", pct: "", bar: true };
     case "seeding": return { dot: true, text: "Seeding", pct: "", bar: false };
     case "queued": return { dot: false, text: "Queued", pct: d.downloaded ? pct : "", bar: true };
+    case "waiting": return { dot: false, text: "Waiting for connection", pct: d.downloaded ? pct : "", bar: true };
     case "paused": return { dot: false, text: isPending(d) ? "Choose files" : "Stopped", pct: d.totalSize && !isPending(d) ? pct : "", bar: !isPending(d) };
     case "completed": return { dot: true, text: "Complete", pct: "", bar: false };
     case "error": return { dot: true, text: "Failed", pct: "", bar: false };
@@ -316,7 +317,7 @@ function updateRow(el, d) {
   setShown(r.dot, p.dot);
   setText(r.txt, p.text);
   setText(r.pct, p.pct);
-  setTitle(r.prog, d.status === "error" ? d.error ?? "" : "");
+  setTitle(r.prog, d.status === "error" || d.status === "waiting" ? d.error ?? "" : "");
   setShown(r.bar, p.bar);
   const tf = `scaleX(${percent(d) / 100})`;
   if (r.fill._tf !== tf) { r.fill._tf = tf; r.fill.style.transform = tf; }
@@ -467,6 +468,7 @@ function renderDetails() {
     downloading: d.speed ? `${fmtBytes(d.speed)}/s${d.eta != null ? ` · ${fmtTime(d.eta)} left` : ""}` : "Downloading",
     connecting: isTorrent(d) ? (d.totalSize ? "Checking files" : "Getting file list") : "Connecting",
     queued: "Queued",
+    waiting: "Waiting for the connection to come back. Resume tries again now",
     paused: isPending(d) ? "Waiting for you to choose files" : "Stopped",
     completed: "Complete",
     error: d.error ? `Failed: ${d.error}` : "Failed",
@@ -1439,6 +1441,8 @@ function fillSettings(s) {
   $("#s-tray").checked = s.minimizeToTray;
   $("#s-notify").checked = s.notify;
   $("#s-confirm").checked = s.confirmBrowserDownloads;
+  $("#s-resume").checked = s.resumeOnStart;
+  $("#s-reconnect").checked = s.autoReconnect;
   $("#s-autostart").checked = s.startWithWindows;
   $("#s-clip").checked = s.monitorClipboard;
   $("#s-seed").value = s.seedTorrents ? "seed" : "stop";
@@ -1685,6 +1689,8 @@ $("#s-save").onclick = async () => {
       minimizeToTray: $("#s-tray").checked,
       notify: $("#s-notify").checked,
       confirmBrowserDownloads: $("#s-confirm").checked,
+      resumeOnStart: $("#s-resume").checked,
+      autoReconnect: $("#s-reconnect").checked,
       startWithWindows: $("#s-autostart").checked,
       monitorClipboard: $("#s-clip").checked,
       seedTorrents: $("#s-seed").value === "seed",

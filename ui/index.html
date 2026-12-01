@@ -451,7 +451,10 @@
           <div class="set-group">
             <label class="check"><input type="checkbox" id="s-cat" /> Sort files into category folders</label>
             <label class="check"><input type="checkbox" id="s-confirm" /> Ask before starting downloads sent by the browser</label>
+            <label class="check"><input type="checkbox" id="s-resume" /> Resume unfinished downloads when DownLite starts</label>
+            <label class="check"><input type="checkbox" id="s-reconnect" /> When the connection drops, wait and carry on by itself</label>
           </div>
+          <p class="muted small">A download that was running when DownLite closed starts again with it; one you stopped stays stopped. When the connection drops or the server is busy, a download waits and tries again every few minutes. A missing file (404) or a refused one (403) is not retried.</p>
           <div class="fields">
             <label>Connections per download <input id="s-conns" type="number" min="1" max="32" /></label>
             <label>Downloads at once <input id="s-active" type="number" min="1" max="20" /></label>

@@ -15,10 +15,10 @@ use super::model::{
     default_categories, DownloadRecord, DownloadView, ProbeInfo, SegmentView, Settings, Status, ACCENTS,
     CATEGORY_ICONS, GENERAL, THEMES,
 };
-use super::probe::probe;
+use super::probe::{probe, probe_typed, ProbeError};
 use super::store;
 use super::util::{check_folder, classify, folder_path, normalize_ext, now_ms, sanitize_filename, unique_name};
-use super::worker;
+use super::worker::{self, RunError};
 
 const USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 \
 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
@@ -96,6 +96,8 @@ pub(crate) struct Job {
     pub conns: AtomicUsize,
     speed: Mutex<SpeedMeter>,
     hash_checking: AtomicBool,
+    /// "Try now" while the download waits for the connection.
+    wake: tokio::sync::Notify,
 }
 
 struct SpeedMeter {
@@ -113,6 +115,7 @@ impl Job {
             conns: AtomicUsize::new(0),
             speed: Mutex::new(SpeedMeter { last_bytes: bytes, last_at: Instant::now(), value: 0.0 }),
             hash_checking: AtomicBool::new(false),
+            wake: tokio::sync::Notify::new(),
         })
     }
 }
@@ -138,6 +141,10 @@ pub struct DownloadManager {
     scheduler: Mutex<SchedulerState>,
     checks: Mutex<HashMap<String, Arc<CheckJob>>>,
     finish: Mutex<FinishState>,
+    /// First and longest wait between tries when the connection is down.
+    reconnect: Mutex<(Duration, Duration)>,
+    /// Milliseconds before the first retry of a failed request; doubles up to 16x.
+    retry_unit_ms: std::sync::atomic::AtomicU64,
 }
 
 impl DownloadManager {
@@ -162,9 +169,16 @@ impl DownloadManager {
         let records: Vec<DownloadRecord> = store::load(&records_path).unwrap_or_default();
         let mut jobs = HashMap::new();
         for mut rec in records {
-            // Nothing survives a restart as "running".
-            if rec.status.is_active() || rec.status == Status::Queued {
-                rec.status = Status::Paused;
+            // Nothing survives a restart as "running": it comes back stopped, or
+            // queued again when the person wants unfinished downloads resumed.
+            // (A status that is still "running" in the file means the app was
+            // killed, which counts as running too.)
+            let was_running = rec.resume
+                || rec.status.is_active()
+                || matches!(rec.status, Status::Queued | Status::Waiting);
+            rec.resume = false;
+            if was_running {
+                rec.status = if settings.resume_on_start { Status::Queued } else { Status::Paused };
             }
             jobs.insert(rec.id.clone(), Job::new(rec));
         }
@@ -188,6 +202,8 @@ impl DownloadManager {
             scheduler: Mutex::new(SchedulerState::default()),
             checks: Mutex::new(HashMap::new()),
             finish: Mutex::new(FinishState { action: "none".into(), seen_busy: false, idle_checks: 0 }),
+            reconnect: Mutex::new((Duration::from_secs(5), Duration::from_secs(300))),
+            retry_unit_ms: std::sync::atomic::AtomicU64::new(1000),
         });
         mgr.spawn_ticker();
         mgr
@@ -372,6 +388,7 @@ impl DownloadManager {
                 completed_at: None,
                 expected_hash,
                 hash_ok: None,
+                resume: false,
             };
             let job = Job::new(rec.clone());
             jobs.insert(rec.id.clone(), job.clone());
@@ -393,6 +410,8 @@ impl DownloadManager {
             if matches!(r.status, Status::Paused | Status::Error) {
                 r.status = Status::Queued;
                 r.error = None;
+            } else if r.status == Status::Waiting {
+                job.wake.notify_one(); // try again now
             }
         }
         self.changed();
@@ -414,10 +433,30 @@ impl DownloadManager {
             if matches!(r.status, Status::Paused | Status::Error) {
                 r.status = Status::Queued;
                 r.error = None;
+            } else if r.status == Status::Waiting {
+                job.wake.notify_one();
             }
         }
         self.changed();
         self.pump();
+    }
+
+    /// Start the downloads that came back queued (see `resume_on_start`).
+    /// Call once the host is ready to show them.
+    pub fn start_resumed(self: &Arc<Self>) {
+        self.changed();
+        self.pump();
+    }
+
+    /// The app is closing: remember what was running, and stop it.
+    pub fn shutdown(&self) {
+        for job in self.all_jobs() {
+            let mut r = job.rec.lock().unwrap();
+            if r.status.is_active() || matches!(r.status, Status::Queued | Status::Waiting) {
+                r.resume = true;
+            }
+        }
+        self.pause_all();
     }
 
     pub fn pause_all(&self) {
@@ -510,7 +549,7 @@ impl DownloadManager {
         let job = self.job(id)?;
         let (headers, total, active) = {
             let r = job.rec.lock().unwrap();
-            (r.headers.clone(), r.total_size, r.status.is_active())
+            (r.headers.clone(), r.total_size, r.status.is_active() || r.status == Status::Waiting)
         };
         if active {
             return Err("Stop the download before changing its address".into());
@@ -568,7 +607,7 @@ impl DownloadManager {
     fn busy(&self) -> bool {
         let http = self.all_jobs().iter().any(|j| {
             let s = j.rec.lock().unwrap().status;
-            s.is_active() || s == Status::Queued
+            s.is_active() || matches!(s, Status::Queued | Status::Waiting)
         });
         http || self.events.others_busy()
     }
@@ -761,7 +800,8 @@ impl DownloadManager {
             let mut queued: Vec<(u64, Arc<Job>)> = Vec::new();
             for j in jobs.values() {
                 let r = j.rec.lock().unwrap();
-                if r.status.is_active() {
+                // A download waiting for the connection keeps its place.
+                if r.status.is_active() || r.status == Status::Waiting {
                     active += 1;
                 } else if r.status == Status::Queued {
                     queued.push((r.created_at, j.clone()));
@@ -797,7 +837,32 @@ impl DownloadManager {
         self.changed();
 
         let connections = self.settings.lock().unwrap().connections as usize;
-        let result = worker::execute(&self, &job, &token, connections).await;
+        let (first_wait, longest_wait) = *self.reconnect.lock().unwrap();
+        let mut wait = first_wait;
+        let mut progress_at_last_drop: Option<u64> = None;
+        let result = loop {
+            let res = worker::execute(&self, &job, &token, connections).await;
+            let Err(err) = res else { break Ok(()) };
+            if token.is_cancelled() || !err.transient || !self.settings.lock().unwrap().auto_reconnect {
+                break Err(err);
+            }
+            // The connection dropped (or the server is busy): wait, then go on
+            // from where it stopped. Without progress between two drops the
+            // waits get longer; with progress they start over.
+            let now = job.rec.lock().unwrap().downloaded();
+            if progress_at_last_drop.is_some_and(|p| now > p) {
+                wait = first_wait;
+            }
+            progress_at_last_drop = Some(now);
+            job.conns.store(0, Ordering::SeqCst);
+            for s in job.rec.lock().unwrap().segments.iter_mut() {
+                s.claimed = false;
+            }
+            match self.wait_for_connection(&job, &token, &err.msg, &mut wait, longest_wait).await {
+                Ok(()) => continue,
+                Err(e) => break Err(e),
+            }
+        };
 
         let outcome = {
             let mut r = job.rec.lock().unwrap();
@@ -808,11 +873,12 @@ impl DownloadManager {
                 Ok(()) => Some(true), // worker::execute marked it completed
                 Err(_) if token.is_cancelled() => {
                     r.status = Status::Paused;
+                    r.error = None;
                     None
                 }
                 Err(e) => {
                     r.status = Status::Error;
-                    r.error = Some(e);
+                    r.error = Some(e.msg);
                     Some(false)
                 }
             }
@@ -835,6 +901,75 @@ impl DownloadManager {
             }
         }
         self.pump();
+    }
+
+    /// The download lost its connection. Show "waiting", then ask the server
+    /// for its first byte now and then (waits grow up to `longest`, a "try now"
+    /// from the person skips the wait) until it answers. Returns Ok when it is
+    /// time to carry on, Err for something that waiting will not fix (a 404, a
+    /// refused login) or when it was stopped.
+    async fn wait_for_connection(
+        &self,
+        job: &Arc<Job>,
+        token: &CancellationToken,
+        reason: &str,
+        wait: &mut Duration,
+        longest: Duration,
+    ) -> Result<(), RunError> {
+        let (url, headers) = {
+            let mut r = job.rec.lock().unwrap();
+            r.status = Status::Waiting;
+            r.error = Some(format!("Connection lost ({reason}). DownLite keeps trying and carries on when it is back"));
+            (r.url.clone(), r.headers.clone())
+        };
+        self.changed();
+        loop {
+            tokio::select! {
+                _ = tokio::time::sleep(*wait) => {}
+                _ = job.wake.notified() => {}
+                _ = token.cancelled() => return Err(RunError { msg: "Cancelled".into(), transient: false }),
+            }
+            let client = self.client.clone();
+            let tried = tokio::select! {
+                r = probe_typed(&client, &url, &headers) => r,
+                _ = token.cancelled() => return Err(RunError { msg: "Cancelled".into(), transient: false }),
+            };
+            match tried {
+                Ok(_) => {
+                    {
+                        let mut r = job.rec.lock().unwrap();
+                        r.status = Status::Connecting;
+                        r.error = None;
+                    }
+                    self.changed();
+                    return Ok(());
+                }
+                Err(e) if e.is_transient() => {
+                    *wait = (*wait * 2).min(longest);
+                    if let ProbeError::Network(m) | ProbeError::Invalid(m) = &e {
+                        job.rec.lock().unwrap().error = Some(format!("Connection lost ({m}). DownLite keeps trying and carries on when it is back"));
+                    }
+                }
+                Err(e) => return Err(RunError { msg: e.to_string(), transient: false }),
+            }
+        }
+    }
+
+    pub(crate) fn retry_unit_ms(&self) -> u64 {
+        self.retry_unit_ms.load(Ordering::Relaxed)
+    }
+
+    /// Tests shorten the pause between retries of a failed request.
+    #[doc(hidden)]
+    pub fn set_retry_unit_ms(&self, ms: u64) {
+        self.retry_unit_ms.store(ms.max(1), Ordering::Relaxed);
+    }
+
+    /// Wait times for the connection to come back (first, longest). Tests
+    /// shorten them.
+    #[doc(hidden)]
+    pub fn set_reconnect_timing(&self, first: Duration, longest: Duration) {
+        *self.reconnect.lock().unwrap() = (first, longest);
     }
 
     /// Called every tick: fire the scheduled start / stop and detect the end
@@ -869,7 +1004,7 @@ impl DownloadManager {
         if st.running {
             let busy = self.all_jobs().iter().any(|j| {
                 let s = j.rec.lock().unwrap().status;
-                s.is_active() || s == Status::Queued
+                s.is_active() || matches!(s, Status::Queued | Status::Waiting)
             });
             if !busy {
                 st.running = false;

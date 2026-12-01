@@ -341,3 +341,297 @@ async fn finish_action_fires_once_when_everything_is_done() {
     tokio::time::sleep(Duration::from_millis(3500)).await;
     assert_eq!(spy.done_actions.lock().unwrap().len(), 1);
 }
+
+// ------------------------------------------------------------------ flaky server
+
+/// A server whose behaviour the test changes while downloads run.
+struct Ctl {
+    /// Accept and hang up at once, like a dropped connection.
+    down: std::sync::atomic::AtomicBool,
+    /// Answer every request with this status (0 = serve the file).
+    status: std::sync::atomic::AtomicU16,
+    /// Bytes per second per connection (0 = no limit).
+    bps: usize,
+    requests: std::sync::atomic::AtomicUsize,
+}
+
+impl Ctl {
+    fn new(bps: usize) -> Arc<Ctl> {
+        Arc::new(Ctl {
+            down: Default::default(),
+            status: Default::default(),
+            bps,
+            requests: Default::default(),
+        })
+    }
+}
+
+async fn serve_ctl(data: Arc<Vec<u8>>, ctl: Arc<Ctl>) -> String {
+    use std::sync::atomic::Ordering::Relaxed;
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        loop {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            ctl.requests.fetch_add(1, Relaxed);
+            if ctl.down.load(Relaxed) {
+                drop(sock);
+                continue;
+            }
+            let (data, ctl) = (data.clone(), ctl.clone());
+            tokio::spawn(async move {
+                let mut buf = vec![0u8; 8192];
+                let mut req = Vec::new();
+                while !req.windows(4).any(|w| w == b"\r\n\r\n") {
+                    let n = match sock.read(&mut buf).await { Ok(0) | Err(_) => return, Ok(n) => n };
+                    req.extend_from_slice(&buf[..n]);
+                }
+                let code = ctl.status.load(Relaxed);
+                if code != 0 {
+                    let head = format!("HTTP/1.1 {code} Nope\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                    let _ = sock.write_all(head.as_bytes()).await;
+                    return;
+                }
+                let text = String::from_utf8_lossy(&req).to_lowercase();
+                let range = text.lines().find_map(|l| l.strip_prefix("range: bytes=")).map(str::to_string);
+                let total = data.len();
+                let (a, b) = match range {
+                    Some(r) => {
+                        let (a, b) = r.trim().split_once('-').unwrap();
+                        let a: usize = a.parse().unwrap();
+                        let b: usize = if b.is_empty() { total - 1 } else { b.parse::<usize>().unwrap().min(total - 1) };
+                        (a, b)
+                    }
+                    None => (0, total - 1),
+                };
+                let head = format!(
+                    "HTTP/1.1 206 Partial Content\r\nContent-Length: {}\r\nContent-Type: application/octet-stream\r\n\
+                     Content-Range: bytes {a}-{b}/{total}\r\nAccept-Ranges: bytes\r\nConnection: close\r\n\r\n",
+                    b + 1 - a
+                );
+                if sock.write_all(head.as_bytes()).await.is_err() { return; }
+                let chunk = 32 * 1024;
+                let mut pos = a;
+                while pos <= b {
+                    if ctl.down.load(Relaxed) { return; } // drop it mid-body
+                    let e = (pos + chunk).min(b + 1);
+                    if sock.write_all(&data[pos..e]).await.is_err() { return; }
+                    pos = e;
+                    if ctl.bps > 0 {
+                        tokio::time::sleep(Duration::from_secs_f64(chunk as f64 / ctl.bps as f64)).await;
+                    }
+                }
+            });
+        }
+    });
+    format!("http://{addr}/files/flaky.bin")
+}
+
+async fn wait_status(mgr: &DownloadManager, id: &str, secs: u64, want: Status) -> DownloadView {
+    let deadline = Instant::now() + Duration::from_secs(secs);
+    loop {
+        let d = find(mgr, id);
+        if d.status == want { return d; }
+        assert!(Instant::now() < deadline, "wanted {:?}, last state {:?} ({:?}) {}/{:?}", want, d.status, d.error, d.downloaded, d.total_size);
+        tokio::time::sleep(Duration::from_millis(30)).await;
+    }
+}
+
+fn quick_manager(dir: &PathBuf) -> Arc<DownloadManager> {
+    let mgr = DownloadManager::new(Box::new(|_: Vec<DownloadView>| {}), dir.join("data"), dir.join("dl"));
+    mgr.set_retry_unit_ms(20);
+    mgr.set_reconnect_timing(Duration::from_millis(150), Duration::from_millis(600));
+    mgr
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn download_waits_out_a_dropped_connection_and_finishes() {
+    use std::sync::atomic::Ordering::Relaxed;
+    let data = test_data(8 * 1024 * 1024);
+    let ctl = Ctl::new(1024 * 1024); // 8 connections x 1 MB/s
+    let url = serve_ctl(data.clone(), ctl.clone()).await;
+    let dir = temp_dir("net-drop");
+    let mgr = quick_manager(&dir);
+    let d = mgr.add(url, Some("flaky.bin".into()), None, true, vec![]).await.unwrap();
+
+    wait_for(&mgr, &d.id, 20, |d| d.downloaded > 1024 * 1024).await;
+    ctl.down.store(true, Relaxed); // the network goes away
+    let waiting = wait_status(&mgr, &d.id, 20, Status::Waiting).await;
+    assert!(waiting.error.is_some());
+    // It stays waiting, not failed, while the network is away.
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    let still = find(&mgr, &d.id);
+    assert_eq!(still.status, Status::Waiting, "gave up: {:?}", still.error);
+    assert!(ctl.requests.load(Relaxed) > 8, "it should keep probing");
+
+    ctl.down.store(false, Relaxed); // and comes back
+    let done = wait_status(&mgr, &d.id, 60, Status::Completed).await;
+    assert!(done.error.is_none());
+    let out = std::fs::read(dir.join("dl").join("flaky.bin")).unwrap();
+    assert!(out == *data, "content differs after reconnecting");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn permanent_errors_do_not_wait_or_loop() {
+    use std::sync::atomic::Ordering::Relaxed;
+    let data = test_data(6 * 1024 * 1024);
+
+    // 403 in the middle of a download: failed at once, nothing is retried.
+    let ctl = Ctl::new(1024 * 1024);
+    let url = serve_ctl(data.clone(), ctl.clone()).await;
+    let dir = temp_dir("perm403");
+    let mgr = quick_manager(&dir);
+    let d = mgr.add(url, Some("a.bin".into()), None, true, vec![]).await.unwrap();
+    wait_for(&mgr, &d.id, 20, |d| d.downloaded > 512 * 1024).await;
+    // The connections that are open keep streaming, so hang them up: the new
+    // requests they make meet the 403.
+    ctl.status.store(403, Relaxed);
+    ctl.down.store(true, Relaxed);
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    ctl.down.store(false, Relaxed);
+    let failed = wait_status(&mgr, &d.id, 20, Status::Error).await;
+    assert!(failed.error.unwrap().contains("403"));
+    let seen = ctl.requests.load(Relaxed);
+    tokio::time::sleep(Duration::from_millis(1200)).await;
+    assert_eq!(ctl.requests.load(Relaxed), seen, "it kept asking after a 403");
+    assert_eq!(find(&mgr, &d.id).status, Status::Error);
+
+    // Network drop, and when it is back the file is gone (404): the wait ends in a failure, not a loop.
+    let ctl = Ctl::new(1024 * 1024);
+    let url = serve_ctl(data.clone(), ctl.clone()).await;
+    let mgr = quick_manager(&temp_dir("perm404"));
+    let d = mgr.add(url, Some("b.bin".into()), None, true, vec![]).await.unwrap();
+    wait_for(&mgr, &d.id, 20, |d| d.downloaded > 512 * 1024).await;
+    ctl.down.store(true, Relaxed);
+    wait_status(&mgr, &d.id, 20, Status::Waiting).await;
+    ctl.status.store(404, Relaxed);
+    ctl.down.store(false, Relaxed);
+    let failed = wait_status(&mgr, &d.id, 20, Status::Error).await;
+    assert!(failed.error.unwrap().contains("404"));
+    let seen = ctl.requests.load(Relaxed);
+    tokio::time::sleep(Duration::from_millis(1200)).await;
+    assert_eq!(ctl.requests.load(Relaxed), seen, "it kept asking after a 404");
+
+    // A folder that cannot be created (here a file stands in the way): failed, not waiting.
+    let ctl = Ctl::new(0);
+    let url = serve_ctl(data.clone(), ctl.clone()).await;
+    let dir = temp_dir("permdisk");
+    let mgr = quick_manager(&dir);
+    std::fs::write(dir.join("blocker"), b"x").unwrap();
+    let bad_dir = dir.join("blocker").join("sub").to_string_lossy().to_string();
+    let d = mgr.add(url, Some("c.bin".into()), Some(bad_dir), true, vec![]).await.unwrap();
+    let failed = wait_status(&mgr, &d.id, 20, Status::Error).await;
+    assert!(failed.error.unwrap().contains("Cannot create folder"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn without_auto_reconnect_a_dropped_connection_fails() {
+    use std::sync::atomic::Ordering::Relaxed;
+    let data = test_data(6 * 1024 * 1024);
+    let ctl = Ctl::new(1024 * 1024);
+    let url = serve_ctl(data.clone(), ctl.clone()).await;
+    let dir = temp_dir("noreconnect");
+    let mgr = quick_manager(&dir);
+    let mut s = mgr.settings();
+    s.auto_reconnect = false;
+    mgr.update_settings(s).unwrap();
+    let d = mgr.add(url, Some("n.bin".into()), None, true, vec![]).await.unwrap();
+    wait_for(&mgr, &d.id, 20, |d| d.downloaded > 512 * 1024).await;
+    ctl.down.store(true, Relaxed);
+    wait_status(&mgr, &d.id, 30, Status::Error).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn waiting_download_can_be_stopped_and_retried_by_hand() {
+    use std::sync::atomic::Ordering::Relaxed;
+    let data = test_data(6 * 1024 * 1024);
+    let ctl = Ctl::new(1024 * 1024);
+    let url = serve_ctl(data.clone(), ctl.clone()).await;
+    let dir = temp_dir("wait-stop");
+    let mgr = quick_manager(&dir);
+    // long waits, so only "retry now" can get it going quickly
+    mgr.set_reconnect_timing(Duration::from_secs(30), Duration::from_secs(30));
+    let d = mgr.add(url, Some("w.bin".into()), None, true, vec![]).await.unwrap();
+    wait_for(&mgr, &d.id, 20, |d| d.downloaded > 512 * 1024).await;
+    ctl.down.store(true, Relaxed);
+    wait_status(&mgr, &d.id, 20, Status::Waiting).await;
+    ctl.down.store(false, Relaxed);
+    mgr.start(&d.id).unwrap(); // "Resume" on a waiting download = try now
+    wait_status(&mgr, &d.id, 20, Status::Completed).await;
+
+    // Stopping while it waits ends in Stopped, not in an error.
+    let ctl = Ctl::new(1024 * 1024);
+    let url = serve_ctl(data.clone(), ctl.clone()).await;
+    let d = mgr.add(url, Some("w2.bin".into()), None, true, vec![]).await.unwrap();
+    wait_for(&mgr, &d.id, 20, |d| d.downloaded > 512 * 1024).await;
+    ctl.down.store(true, Relaxed);
+    wait_status(&mgr, &d.id, 20, Status::Waiting).await;
+    mgr.pause(&d.id).unwrap();
+    let p = wait_status(&mgr, &d.id, 10, Status::Paused).await;
+    assert!(p.error.is_none());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn running_downloads_resume_at_start_and_stopped_ones_stay_stopped() {
+    let data = test_data(12 * 1024 * 1024);
+    let url = serve_ctl(data.clone(), Ctl::new(1024 * 1024)).await;
+    let url2 = serve_ctl(data.clone(), Ctl::new(1024 * 1024)).await;
+    let url3 = serve_ctl(data.clone(), Ctl::new(1024 * 1024)).await;
+    let dir = temp_dir("resume");
+
+    for resume_on in [false, true] {
+        let _ = std::fs::remove_dir_all(dir.join("data"));
+        let _ = std::fs::remove_dir_all(dir.join("dl"));
+        let mgr = quick_manager(&dir);
+        let mut s = mgr.settings();
+        s.resume_on_start = resume_on;
+        s.max_active = 1; // the second one waits its turn
+        mgr.update_settings(s).unwrap();
+        let running = mgr.add(url.clone(), Some("running.bin".into()), None, true, vec![]).await.unwrap();
+        let queued = mgr.add(url2.clone(), Some("queued.bin".into()), None, true, vec![]).await.unwrap();
+        let stopped = mgr.add(url3.clone(), Some("stopped.bin".into()), None, false, vec![]).await.unwrap();
+        wait_for(&mgr, &running.id, 20, |d| d.downloaded > 1024 * 1024).await;
+        assert_eq!(find(&mgr, &queued.id).status, Status::Queued);
+        assert_eq!(find(&mgr, &stopped.id).status, Status::Paused);
+
+        // The app closes: what was running is remembered.
+        mgr.shutdown();
+        wait_status(&mgr, &running.id, 10, Status::Paused).await;
+        mgr.save_records();
+        drop(mgr);
+
+        // The next start.
+        let mgr = quick_manager(&dir);
+        mgr.start_resumed();
+        if resume_on {
+            wait_for(&mgr, &running.id, 20, |d| d.status.is_active() && d.downloaded > 0).await;
+            assert_eq!(find(&mgr, &queued.id).status, Status::Queued, "waits for its slot again");
+        } else {
+            tokio::time::sleep(Duration::from_millis(600)).await;
+            assert_eq!(find(&mgr, &running.id).status, Status::Paused);
+            assert_eq!(find(&mgr, &queued.id).status, Status::Paused);
+        }
+        assert_eq!(find(&mgr, &stopped.id).status, Status::Paused, "a stopped download stays stopped");
+        mgr.pause_all();
+        tokio::time::sleep(Duration::from_millis(300)).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_download_found_running_in_the_file_is_resumed_after_a_crash() {
+    // No clean shutdown: the saved file still says "downloading".
+    let data = test_data(6 * 1024 * 1024);
+    let url = serve_ctl(data.clone(), Ctl::new(1024 * 1024)).await;
+    let dir = temp_dir("crash");
+    let mgr = quick_manager(&dir);
+    let mut s = mgr.settings();
+    s.resume_on_start = true;
+    mgr.update_settings(s).unwrap();
+    let d = mgr.add(url, Some("crash.bin".into()), None, true, vec![]).await.unwrap();
+    wait_for(&mgr, &d.id, 20, |d| d.downloaded > 512 * 1024).await;
+    mgr.save_records(); // as the ticker does, while it runs
+    let again = quick_manager(&dir);
+    again.start_resumed();
+    wait_status(&again, &d.id, 60, Status::Completed).await;
+    drop(mgr);
+}

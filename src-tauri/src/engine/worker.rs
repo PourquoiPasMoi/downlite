@@ -38,6 +38,27 @@ enum FetchError {
     Fatal(String),
 }
 
+/// Why a run ended. A transient one (the connection, a busy server) is worth
+/// trying again once the network is back; a permanent one (404, 403, disk
+/// full) is not.
+pub(crate) struct RunError {
+    pub msg: String,
+    pub transient: bool,
+}
+
+impl RunError {
+    fn permanent(msg: impl Into<String>) -> Self {
+        Self { msg: msg.into(), transient: false }
+    }
+}
+
+impl From<FetchError> for RunError {
+    fn from(e: FetchError) -> Self {
+        let transient = matches!(e, FetchError::Retry(_));
+        Self { msg: e.message(), transient }
+    }
+}
+
 impl FetchError {
     fn message(self) -> String {
         match self {
@@ -61,14 +82,14 @@ pub(crate) async fn execute(
     job: &Arc<Job>,
     token: &CancellationToken,
     connections: usize,
-) -> Result<(), String> {
+) -> Result<(), RunError> {
     let (url, headers, part, save_dir, total, resumable) = {
         let r = job.rec.lock().unwrap();
         (r.url.clone(), r.headers.clone(), r.part_path(), r.save_dir.clone(), r.total_size, r.resumable)
     };
     tokio::fs::create_dir_all(&save_dir)
         .await
-        .map_err(|e| format!("Cannot create folder {save_dir}: {e}"))?;
+        .map_err(|e| RunError::permanent(format!("Cannot create folder {save_dir}: {e}")))?;
 
     let ctx = Arc::new(Ctx {
         mgr: mgr.clone(),
@@ -81,7 +102,7 @@ pub(crate) async fn execute(
 
     match total {
         Some(t) if resumable && t > 0 => {
-            prepare_segments(&ctx, t, connections).await?;
+            prepare_segments(&ctx, t, connections).await.map_err(RunError::permanent)?;
             set_status(&ctx, Status::Downloading);
             run_segmented(&ctx, connections).await?;
         }
@@ -90,7 +111,7 @@ pub(crate) async fn execute(
             run_single(&ctx, total).await?;
         }
     }
-    finalize(&ctx)
+    finalize(&ctx).map_err(RunError::permanent)
 }
 
 fn set_status(ctx: &Ctx, status: Status) {
@@ -138,7 +159,7 @@ async fn prepare_segments(ctx: &Ctx, total: u64, connections: usize) -> Result<(
     Ok(())
 }
 
-async fn run_segmented(ctx: &Arc<Ctx>, connections: usize) -> Result<(), String> {
+async fn run_segmented(ctx: &Arc<Ctx>, connections: usize) -> Result<(), RunError> {
     let mut set = JoinSet::new();
     for _ in 0..connections.clamp(1, 32) {
         set.spawn(segment_worker(ctx.clone()));
@@ -155,12 +176,12 @@ async fn run_segmented(ctx: &Arc<Ctx>, connections: usize) -> Result<(), String>
         }
     }
     if let Some(e) = first_err {
-        return Err(e.message());
+        return Err(e.into());
     }
 
     let left: u64 = ctx.job.rec.lock().unwrap().segments.iter().map(|s| s.remaining()).sum();
     if left > 0 {
-        return Err(format!("Download incomplete ({left} bytes missing)"));
+        return Err(RunError { msg: format!("Download incomplete ({left} bytes missing)"), transient: true });
     }
     Ok(())
 }
@@ -238,7 +259,7 @@ async fn download_segment(ctx: &Ctx, idx: usize) -> Result<(), FetchError> {
 }
 
 async fn backoff(ctx: &Ctx, attempt: u32) -> Result<(), FetchError> {
-    let delay = Duration::from_secs(1u64 << (attempt - 1).min(4));
+    let delay = Duration::from_millis(ctx.mgr.retry_unit_ms() << (attempt - 1).min(4));
     tokio::select! {
         _ = tokio::time::sleep(delay) => Ok(()),
         _ = ctx.token.cancelled() => Err(FetchError::Cancelled),
@@ -288,7 +309,7 @@ async fn fetch_range(ctx: &Ctx, idx: usize, pos: u64, end: u64) -> Result<(), Fe
 // ------------------------------------------------------------------- single
 
 /// Servers without range support: one connection, restart from zero on error.
-async fn run_single(ctx: &Ctx, total: Option<u64>) -> Result<(), String> {
+async fn run_single(ctx: &Ctx, total: Option<u64>) -> Result<(), RunError> {
     let mut attempts = 0u32;
     loop {
         {
@@ -303,11 +324,11 @@ async fn run_single(ctx: &Ctx, total: Option<u64>) -> Result<(), String> {
             Err(FetchError::Retry(msg)) => {
                 attempts += 1;
                 if attempts > 3 {
-                    return Err(msg);
+                    return Err(RunError { msg, transient: true });
                 }
-                backoff(ctx, attempts).await.map_err(FetchError::message)?;
+                backoff(ctx, attempts).await?;
             }
-            Err(e) => return Err(e.message()),
+            Err(e) => return Err(e.into()),
         }
     }
 }

@@ -600,7 +600,7 @@ button { font: inherit; color: inherit; }
   transform-origin: left center;
   transition: transform 420ms var(--ease);
 }
-.st-paused .bar .fill, .st-queued .bar .fill, .st-stopping .bar .fill { background: var(--idle-fill); }
+.st-paused .bar .fill, .st-queued .bar .fill, .st-stopping .bar .fill, .st-waiting .bar .fill { background: var(--idle-fill); }
 .bar .tick { position: absolute; top: 0; bottom: 0; width: 1px; background: var(--bg); }
 .item:hover .bar .tick { background: var(--bg); }
 .item.selected .bar .tick { background: var(--raised); }

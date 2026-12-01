@@ -9,6 +9,8 @@ pub enum Status {
     Queued,
     Connecting,
     Downloading,
+    /// The connection dropped; the download waits and tries again by itself.
+    Waiting,
     Paused,
     Completed,
     Error,
@@ -72,6 +74,9 @@ pub struct DownloadRecord {
     /// Result of that check: Some(true) matches, Some(false) does not.
     #[serde(default)]
     pub hash_ok: Option<bool>,
+    /// It was running (or waiting its turn) when the app closed.
+    #[serde(default)]
+    pub resume: bool,
 }
 
 impl DownloadRecord {
@@ -203,6 +208,10 @@ pub struct Settings {
     pub monitor_clipboard: bool,
     /// Launch hidden in the tray when Windows starts.
     pub start_with_windows: bool,
+    /// Downloads that were running when the app closed start again with it.
+    pub resume_on_start: bool,
+    /// After the connection drops, wait for it to come back and carry on.
+    pub auto_reconnect: bool,
     /// Keep sharing finished torrents with other people (seeding).
     pub seed_torrents: bool,
     /// Torrent upload limit in KiB/s, 0 = unlimited.
@@ -264,6 +273,8 @@ impl Default for Settings {
             confirm_browser_downloads: true,
             monitor_clipboard: true,
             start_with_windows: false,
+            resume_on_start: false,
+            auto_reconnect: true,
             seed_torrents: false,
             upload_limit_kbps: 0,
             seed_ratio: 0.0,
@@ -308,6 +319,7 @@ mod tests {
         assert_eq!(s.general_folder, "");
         assert_eq!((s.theme.as_str(), s.accent.as_str()), ("system", "amber"));
         assert!(s.schedule.enabled && s.schedule.stop_time == "07:00");
+        assert!(!s.resume_on_start && s.auto_reconnect);
     }
 
     #[test]
