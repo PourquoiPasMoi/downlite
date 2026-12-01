@@ -46,7 +46,7 @@ const api = {
 
 const $ = (s) => document.querySelector(s);
 const $$ = (s) => [...document.querySelectorAll(s)];
-const state = { items: [], http: [], torrents: [], filter: "all", selected: null, settings: null };
+const state = { items: [], http: [], torrents: [], filter: "all", selected: null, settings: null, query: "", sort: null };
 function mergeItems() {
   state.items = [...state.http, ...state.torrents].sort((a, b) => a.createdAt - b.createdAt);
 }
@@ -149,6 +149,57 @@ function percent(d) {
   return d.status === "completed" ? 100 : 0;
 }
 const selectedItem = () => state.items.find((x) => x.id === state.selected);
+
+// ---------- search and sort ----------
+// The sort is remembered between runs; the search text is not.
+const SORT_STORE = "downlite.sort";
+// first click on a column sorts this way (name reads A to Z, the rest biggest or newest first)
+const SORT_DEFAULT_DIR = { name: "asc", size: "desc", progress: "desc", speed: "desc", date: "desc" };
+function loadSort() {
+  try {
+    const v = JSON.parse(localStorage.getItem(SORT_STORE));
+    if (v && v.key in SORT_DEFAULT_DIR && (v.dir === "asc" || v.dir === "desc")) return { key: v.key, dir: v.dir };
+  } catch { /* nothing saved, or storage not available */ }
+  return { key: "date", dir: "desc" };
+}
+state.sort = loadSort();
+function saveSort() {
+  try { localStorage.setItem(SORT_STORE, JSON.stringify(state.sort)); } catch { /* not remembered */ }
+}
+const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
+const STATUS_RANK = { downloading: 0, connecting: 1, queued: 2, paused: 3, error: 4, completed: 5 };
+// negative: a before b, when sorting ascending
+const SORTERS = {
+  name: (a, b) => collator.compare(a.fileName, b.fileName),
+  size: (a, b) => (a.totalSize ?? a.downloaded ?? 0) - (b.totalSize ?? b.downloaded ?? 0),
+  progress: (a, b) => percent(a) - percent(b) || (STATUS_RANK[b.status] ?? 9) - (STATUS_RANK[a.status] ?? 9),
+  speed: (a, b) => (a.speed || 0) - (b.speed || 0) || (a.uploadSpeed || 0) - (b.uploadSpeed || 0),
+  date: (a, b) => a.createdAt - b.createdAt,
+};
+function sortRows(rows) {
+  const { key, dir } = state.sort;
+  const sign = dir === "asc" ? 1 : -1;
+  const by = SORTERS[key];
+  // ties keep the newest first, so the order stays steady while numbers move
+  return rows.sort((a, b) => sign * by(a, b) || b.createdAt - a.createdAt || (a.id < b.id ? 1 : -1));
+}
+/** Every word of the search has to appear in the name or the address. */
+let queryWords = [];
+function setQuery(q) {
+  state.query = q;
+  queryWords = q.toLowerCase().split(/\s+/).filter(Boolean);
+}
+function searchOk(d) {
+  if (!queryWords.length) return true;
+  const hay = `${d.fileName}\n${d.url}`.toLowerCase();
+  return queryWords.every((w) => hay.includes(w));
+}
+function renderSortHeads() {
+  for (const b of $$(".list-head [data-sort]")) {
+    const on = b.dataset.sort === state.sort.key;
+    b.setAttribute("aria-sort", on ? (state.sort.dir === "asc" ? "ascending" : "descending") : "none");
+  }
+}
 
 // ---------- rendering ----------
 function matches(d, f) {
@@ -271,7 +322,7 @@ const els = {
 let firstRender = true;
 
 function renderNow() {
-  const rows = state.items.filter((d) => matches(d, state.filter)).reverse(); // newest first
+  const rows = sortRows(state.items.filter((d) => matches(d, state.filter) && searchOk(d)));
   const body = els.rows;
   const ids = rows.map((d) => d.id).join(",");
   if (body.dataset.ids !== ids) {
@@ -308,10 +359,13 @@ function renderNow() {
   if (empty) {
     const label = els.filters.find((x) => x.f === state.filter)?.a.querySelector(".nav-label")?.textContent;
     const none = state.items.length === 0;
-    setText(els.emptyTitle, none ? "No downloads yet" : `Nothing in ${label}`);
+    const searching = queryWords.length > 0;
+    setText(els.emptyTitle, none ? "No downloads yet" : searching ? "No matches" : `Nothing in ${label}`);
     setText(els.emptyBody, none
       ? "Paste a link or magnet link anywhere in this window, drop a .torrent file here, or send one from the browser extension"
-      : "Downloads in this group show up here");
+      : searching
+        ? `Nothing in ${state.filter === "all" ? "your downloads" : label} matches "${state.query.trim()}". Check the spelling, or clear the search`
+        : "Downloads in this group show up here");
     els.addEmpty.classList.toggle("hidden", !none);
     els.emptyKeys.classList.toggle("hidden", !none);
   }
@@ -321,6 +375,7 @@ function renderNow() {
   let total = 0;
   for (const d of state.items) {
     total += d.speed || 0;
+    if (!searchOk(d)) continue;
     for (const x of els.filters) if (matches(d, x.f)) counts[x.f]++;
   }
   for (const x of els.filters) setText(x.count, counts[x.f] ? String(counts[x.f]) : "");
@@ -530,6 +585,36 @@ $$("#sidebar [data-filter]").forEach((a) =>
     state.filter = a.dataset.filter;
     render();
   }));
+
+// column headers: click sorts, click again flips
+$(".list-head").addEventListener("click", (e) => {
+  const b = e.target.closest("[data-sort]");
+  if (!b) return;
+  const key = b.dataset.sort;
+  state.sort = key === state.sort.key
+    ? { key, dir: state.sort.dir === "asc" ? "desc" : "asc" }
+    : { key, dir: SORT_DEFAULT_DIR[key] };
+  saveSort();
+  renderSortHeads();
+  render();
+});
+renderSortHeads();
+
+// search box
+const searchBox = $("#search");
+function focusSearch() { searchBox.focus(); searchBox.select(); }
+searchBox.addEventListener("input", () => { setQuery(searchBox.value); render(); });
+$("#search-clear").onclick = () => { searchBox.value = ""; setQuery(""); render(); searchBox.focus(); };
+searchBox.addEventListener("keydown", (e) => {
+  if (e.key === "Escape") {
+    e.stopPropagation();
+    if (searchBox.value) { searchBox.value = ""; setQuery(""); render(); } else searchBox.blur();
+  } else if (e.key === "ArrowDown" || e.key === "ArrowUp" || e.key === "Enter") {
+    // on to the list, with the first match selected
+    const first = els.rows.firstElementChild?.dataset.id;
+    if (first) { e.preventDefault(); state.selected = first; $("#list").focus({ preventScroll: true }); renderNow(); }
+  }
+});
 
 $("#btn-resume").onclick = () => selectedItem() && actions.resume(selectedItem());
 $("#btn-stop").onclick = () => selectedItem() && actions.stop(selectedItem());
@@ -1082,9 +1167,17 @@ $("#s-save").onclick = async () => {
 
 // ---------- keyboard ----------
 document.addEventListener("keydown", (e) => {
+  // Ctrl+F is ours, not the browser's find bar
+  if (e.ctrlKey && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "f") {
+    e.preventDefault();
+    if (!document.querySelector("dialog[open]")) focusSearch();
+    return;
+  }
   if (document.querySelector("dialog[open]")) return;
   const d = selectedItem();
+  const typing = !!e.target.closest?.("input, textarea, select");
   if (e.ctrlKey && e.key.toLowerCase() === "n") { e.preventDefault(); openAdd(); }
+  else if (typing) return; // the search box has its own keys; the list's shortcuts stay out of its way
   else if (e.key === "Delete" && d) openDelete(d);
   else if (e.key === " " && d && canStop(d)) { e.preventDefault(); actions.stop(d); }
   else if (e.key === "Enter" && d) { if (canResume(d)) actions.resume(d); else if (d.status === "completed") actions.open(d); }
@@ -1102,6 +1195,7 @@ document.addEventListener("keydown", (e) => {
 });
 document.addEventListener("paste", (e) => {
   if (document.querySelector("dialog[open]")) return;
+  if (e.target.closest?.("input, textarea")) return; // pasting into the search box is just text
   const text = e.clipboardData?.getData("text")?.trim();
   if (text && (/^https?:\/\//i.test(text) || /^magnet:\?/i.test(text))) openAdd({ url: text });
 });
