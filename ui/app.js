@@ -9,6 +9,7 @@ const api = {
   addStream: (request) => invoke("add_stream", { request }),
   ytdlpStatus: (path) => invoke("ytdlp_status", { path }),
   ytdlpPick: () => invoke("ytdlp_pick"),
+  pickFolder: (title, start) => invoke("pick_folder", { title, start }),
   ytdlpRelease: () => invoke("ytdlp_release"),
   ytdlpInstall: () => invoke("ytdlp_install"),
   ytdlpCheck: (path) => invoke("ytdlp_check", { path }),
@@ -1925,7 +1926,131 @@ bwRules.addEventListener("click", (e) => {
 });
 
 // ---------- settings: categories ----------
-const CAT_ICONS = ["tag", "package", "doc", "music", "app", "film", "file", "folder"];
+const CAT_ICONS = [
+  ["tag", "Tag"],
+  ["package", "Package"],
+  ["doc", "Document"],
+  ["music", "Music"],
+  ["app", "Program"],
+  ["film", "Film"],
+  ["file", "File"],
+  ["folder", "Folder"],
+  ["cat-image", "Image"],
+  ["cat-camera", "Camera"],
+  ["cat-video", "Video camera"],
+  ["cat-clapper", "Clapperboard"],
+  ["cat-play-circle", "Play"],
+  ["cat-tv", "TV"],
+  ["cat-monitor", "Monitor"],
+  ["cat-laptop", "Laptop"],
+  ["cat-smartphone", "Smartphone"],
+  ["cat-tablet", "Tablet"],
+  ["cat-gamepad", "Game controller"],
+  ["cat-joystick", "Joystick"],
+  ["cat-headphones", "Headphones"],
+  ["cat-mic", "Microphone"],
+  ["cat-radio", "Radio"],
+  ["cat-podcast", "Podcast"],
+  ["cat-music-note", "Music note"],
+  ["cat-volume", "Speaker"],
+  ["cat-book", "Book"],
+  ["cat-book-open", "Open book"],
+  ["cat-notebook", "Notebook"],
+  ["cat-newspaper", "Newspaper"],
+  ["cat-clipboard", "Clipboard"],
+  ["cat-file-code", "Code file"],
+  ["cat-file-sheet", "Spreadsheet"],
+  ["cat-file-chart", "Presentation"],
+  ["cat-file-archive", "Archive file"],
+  ["cat-file-image", "Image file"],
+  ["cat-file-audio", "Audio file"],
+  ["cat-file-video", "Video file"],
+  ["cat-file-lock", "Locked file"],
+  ["cat-file-check", "Verified file"],
+  ["cat-code", "Code"],
+  ["cat-terminal", "Terminal"],
+  ["cat-database", "Database"],
+  ["cat-server", "Server"],
+  ["cat-cloud", "Cloud"],
+  ["cat-hard-drive", "Hard drive"],
+  ["cat-disc", "Disc"],
+  ["cat-usb", "USB"],
+  ["cat-cpu", "Processor"],
+  ["cat-wifi", "Wi-Fi"],
+  ["cat-printer", "Printer"],
+  ["cat-lock", "Lock"],
+  ["cat-shield", "Shield"],
+  ["cat-mail", "Mail"],
+  ["cat-message", "Message"],
+  ["cat-bell", "Bell"],
+  ["cat-calendar", "Calendar"],
+  ["cat-star", "Star"],
+  ["cat-heart", "Heart"],
+  ["cat-bookmark", "Bookmark"],
+  ["cat-flag", "Flag"],
+  ["cat-pin", "Pin"],
+  ["cat-eye", "Eye"],
+  ["cat-home", "Home"],
+  ["cat-briefcase", "Briefcase"],
+  ["cat-shopping-bag", "Shopping bag"],
+  ["cat-cart", "Cart"],
+  ["cat-gift", "Gift"],
+  ["cat-wallet", "Wallet"],
+  ["cat-credit-card", "Credit card"],
+  ["cat-dollar", "Dollar"],
+  ["cat-chart-bar", "Chart"],
+  ["cat-graduation-cap", "Graduation cap"],
+  ["cat-palette", "Palette"],
+  ["cat-brush", "Brush"],
+  ["cat-pen", "Pen"],
+  ["cat-scissors", "Scissors"],
+  ["cat-wrench", "Wrench"],
+  ["cat-hammer", "Hammer"],
+  ["cat-cog", "Settings"],
+  ["cat-lightbulb", "Idea"],
+  ["cat-rocket", "Rocket"],
+  ["cat-plane", "Plane"],
+  ["cat-car", "Car"],
+  ["cat-bike", "Bike"],
+  ["cat-anchor", "Anchor"],
+  ["cat-map", "Map"],
+  ["cat-compass", "Compass"],
+  ["cat-leaf", "Leaf"],
+  ["cat-tree", "Tree"],
+  ["cat-sun", "Sun"],
+  ["cat-moon", "Moon"],
+  ["cat-umbrella", "Umbrella"],
+  ["cat-flame", "Flame"],
+  ["cat-zap", "Lightning"],
+  ["cat-coffee", "Coffee"],
+  ["cat-utensils", "Food"],
+  ["cat-dumbbell", "Fitness"],
+  ["cat-layers", "Layers"],
+  ["cat-box", "Box"],
+  ["cat-archive", "Archive"],
+  ["cat-folder-heart", "Favourite folder"],
+  ["cat-folder-lock", "Locked folder"],
+  ["cat-folder-down", "Folder down"],
+  ["cat-users", "People"],
+  ["cat-user", "Person"],
+  ["cat-bug", "Bug"],
+  ["cat-flask", "Science"],
+  ["cat-atom", "Atom"],
+  ["cat-target", "Target"],
+  ["cat-award", "Award"],
+  ["cat-trophy", "Trophy"],
+  ["cat-crown", "Crown"],
+  ["cat-sparkles", "Sparkles"],
+  ["globe", "Globe"],
+  ["link", "Link"],
+  ["key", "Key"],
+  ["clock", "Clock"],
+  ["puzzle", "Puzzle"],
+  ["inbox", "Inbox"],
+  ["magnet", "Magnet"],
+  ["download", "Download"],
+  ["upload", "Upload"],
+];
 const catList = $("#cat-list");
 const parseExts = (text) => [...new Set(text.split(/[\s,;]+/).map((x) => x.trim().replace(/^[*.]+/, "").toLowerCase()).filter(Boolean))];
 
@@ -1939,10 +2064,14 @@ function catCard(c, fresh = false) {
       <input class="cat-name" type="text" maxlength="40" spellcheck="false" placeholder="Category name" aria-label="Category name" />
       <button type="button" class="btn ghost icon-only cat-del" title="Delete this category" aria-label="Delete this category">${icon("trash")}</button>
     </div>
-    <div class="cat-icons hidden">${CAT_ICONS.map((n) => `<button type="button" data-icon="${n}" title="${n}" aria-label="${n}">${icon(n)}</button>`).join("")}</div>
+    <div class="cat-icons hidden">
+      <input class="cat-icon-filter" type="text" spellcheck="false" autocomplete="off" placeholder="Search icons" aria-label="Search icons" />
+      <div class="cat-icon-grid">${CAT_ICONS.map(([n, label]) => `<button type="button" data-icon="${n}" data-label="${label.toLowerCase()}" title="${label}" aria-label="${label}">${icon(n)}</button>`).join("")}</div>
+      <p class="cat-icon-none hidden">No icon matches.</p>
+    </div>
     <div class="cat-fields">
       <label>File types <input class="cat-ext" type="text" spellcheck="false" placeholder="zip, rar, 7z" /></label>
-      <label>Folder <input class="cat-folder" type="text" spellcheck="false" placeholder="Name or full path" /></label>
+      <label>Folder <span class="path-row"><input class="cat-folder" type="text" spellcheck="false" placeholder="Name or full path" /><button type="button" class="btn icon-only browse" data-browse title="Choose a folder" aria-label="Choose a folder">${icon("folder")}</button></span></label>
     </div>`;
   el.querySelector(".cat-name").value = c.name;
   el.querySelector(".cat-ext").value = c.extensions.join(", ");
@@ -1988,6 +2117,7 @@ catList.addEventListener("click", (e) => {
   if (e.target.closest(".cat-icon")) {
     const panel = card.querySelector(".cat-icons");
     const open = panel.classList.toggle("hidden") === false;
+    if (open) panel.querySelector(".cat-icon-filter").focus({ preventScroll: true });
     card.querySelector(".cat-icon").setAttribute("aria-expanded", String(open));
     return;
   }
@@ -1996,9 +2126,23 @@ catList.addEventListener("click", (e) => {
     setTimeout(() => card.remove(), 160);
   }
 });
+catList.addEventListener("keydown", (e) => {
+  if (e.target.matches(".cat-icon-filter") && e.key === "Enter") e.preventDefault();
+});
 catList.addEventListener("input", (e) => {
   const card = e.target.closest(".cat-card");
   if (!card) return;
+  if (e.target.matches(".cat-icon-filter")) {
+    const q = e.target.value.trim().toLowerCase();
+    let shown = 0;
+    for (const b of card.querySelectorAll(".cat-icon-grid button")) {
+      const hit = !q || b.dataset.label.includes(q);
+      b.classList.toggle("hidden", !hit);
+      if (hit) shown++;
+    }
+    card.querySelector(".cat-icon-none").classList.toggle("hidden", shown > 0);
+    return;
+  }
   if (e.target.matches(".cat-name") && card.dataset.autoFolder) card.querySelector(".cat-folder").value = e.target.value;
   else if (e.target.matches(".cat-folder")) delete card.dataset.autoFolder;
 });
@@ -2139,6 +2283,30 @@ $("#yt-browse").onclick = async () => {
   const p = await guard(api.ytdlpPick());
   if (p) { $("#yt-path").value = p; ytError(""); renderYtState(); }
 };
+// Every folder field has a folder button next to it: the Windows "Select
+// folder" dialog, opened at what the field holds now. A plain name (a
+// category folder) is read as a folder inside the download folder.
+document.addEventListener("click", async (e) => {
+  const btn = e.target.closest("[data-browse]");
+  if (!btn) return;
+  e.preventDefault();
+  const input = btn.parentElement.querySelector("input");
+  const base = $("#s-dir").value.trim() || state.settings?.downloadDir || "";
+  const cur = input.value.trim();
+  const isFull = /^([a-z]:[\\/]|\\\\)/i.test(cur);
+  const start = isFull ? cur : cur && base ? `${base.replace(/[\\/]+$/, "")}\\${cur}` : base;
+  const label = btn.closest("label")?.firstChild?.textContent?.trim().toLowerCase() || "";
+  const title = label === "download folder" ? "Choose the download folder" : label === "save to" ? "Choose where to save it" : "Choose a folder";
+  btn.disabled = true;
+  try {
+    const p = await guard(api.pickFolder(title, start));
+    if (p) {
+      input.value = p;
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      input.dispatchEvent(new Event("change", { bubbles: true }));
+    }
+  } finally { btn.disabled = false; }
+});
 $("#yt-check").onclick = async () => {
   ytError("");
   const b = $("#yt-check");

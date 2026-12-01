@@ -62,6 +62,19 @@ pub async fn ytdlp_pick(window: tauri::WebviewWindow) -> Result<Option<String>, 
     Ok(picked.map(|p| p.to_string_lossy().to_string()))
 }
 
+/// Native "Select folder" dialog, opened at `start` when it exists; null
+/// when cancelled.
+#[tauri::command]
+pub async fn pick_folder(window: tauri::WebviewWindow, title: Option<String>, start: Option<String>) -> Result<Option<String>, String> {
+    let owner = window.hwnd().map(|h| h.0 as isize).unwrap_or(0);
+    let title = title.unwrap_or_else(|| "Choose a folder".into());
+    let start = start.unwrap_or_default();
+    let picked = tauri::async_runtime::spawn_blocking(move || crate::dialogs::pick_folder(owner, &title, &start))
+        .await
+        .map_err(|e| e.to_string())??;
+    Ok(picked.map(|p| p.to_string_lossy().to_string()))
+}
+
 /// The latest official release: version and size. Downloads nothing.
 #[tauri::command]
 pub async fn ytdlp_release(mgr: Mgr<'_>) -> Result<crate::engine::ytdlp::Release, String> {

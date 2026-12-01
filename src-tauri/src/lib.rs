@@ -482,6 +482,7 @@ pub fn run() {
             commands::add_stream,
             commands::ytdlp_status,
             commands::ytdlp_pick,
+            commands::pick_folder,
             commands::ytdlp_release,
             commands::ytdlp_install,
             commands::ytdlp_check,
