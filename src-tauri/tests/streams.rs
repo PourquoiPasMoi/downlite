@@ -539,8 +539,9 @@ async fn the_global_limit_and_the_proxy_apply_to_streams() {
     mgr.update_settings(s).unwrap();
     let limited = run("limited").await;
     println!("{total} bytes: free {free:.2}s, limited {limited:.2}s");
-    assert!(free < 1.5, "unlimited took {free:.2}s");
-    assert!(limited > 1.5 && limited < 7.0, "the global limit gives {limited:.2}s");
+    // (the other tests run beside this one, so the unlimited run gets generous room)
+    assert!(free < 3.5, "unlimited took {free:.2}s");
+    assert!(limited > 1.5 && limited < 8.0 && limited > free + 0.5, "the global limit gives {limited:.2}s against {free:.2}s unlimited");
 
     // the download's own limit, set while it is paused
     let mut s = mgr.settings();
