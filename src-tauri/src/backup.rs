@@ -64,13 +64,25 @@ fn torrent_entries(hub: &TorrentHub) -> Vec<TorrentEntry> {
         .collect()
 }
 
+/// The settings as written to a backup: nothing that is a login. The proxy
+/// keeps its address and type, but not the user name (its password is never
+/// part of the settings at all).
+fn exportable_settings(mgr: &DownloadManager) -> Result<serde_json::Value, String> {
+    let mut v = serde_json::to_value(mgr.settings()).map_err(|e| e.to_string())?;
+    if let Some(p) = v.get_mut("proxy").and_then(|p| p.as_object_mut()) {
+        p.insert("username".into(), "".into());
+        p.insert("passwordSet".into(), false.into());
+    }
+    Ok(v)
+}
+
 pub fn export(path: &Path, mgr: &DownloadManager, hub: &TorrentHub) -> Result<String, String> {
     let backup = Backup {
         app: APP.into(),
         format: FORMAT,
         exported_at: now_ms(),
         version: crate::updater::VERSION.into(),
-        settings: serde_json::to_value(mgr.settings()).map_err(|e| e.to_string())?,
+        settings: exportable_settings(mgr)?,
         downloads: mgr
             .export_records()
             .iter()
@@ -131,6 +143,21 @@ pub async fn import(
                 if k == "downloadDir" && v.as_str().is_none_or(|s| s.trim().is_empty()) {
                     continue;
                 }
+                // A backup has no proxy user name: keep the one this PC has.
+                if k == "proxy" {
+                    if let (Some(new), Some(old)) = (v.as_object(), cur.get("proxy").and_then(|p| p.as_object())) {
+                        let mut merged = new.clone();
+                        if new.get("username").and_then(|u| u.as_str()).is_none_or(str::is_empty) {
+                            for key in ["username", "passwordSet"] {
+                                if let Some(o) = old.get(key) {
+                                    merged.insert(key.into(), o.clone());
+                                }
+                            }
+                        }
+                        cur.insert(k.clone(), merged.into());
+                        continue;
+                    }
+                }
                 cur.insert(k.clone(), v.clone());
             }
         }
@@ -178,7 +205,32 @@ pub async fn import(
 
 #[cfg(test)]
 mod tests {
-    use super::torrent_key;
+    use super::{exportable_settings, torrent_key};
+    use crate::engine::model::DownloadView;
+    use crate::engine::DownloadManager;
+
+    #[test]
+    fn an_export_has_no_proxy_login() {
+        let dir = std::env::temp_dir().join(format!("downlite-export-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mgr = DownloadManager::new(Box::new(|_: Vec<DownloadView>| {}), dir.join("data"), dir.join("dl"));
+        let mut s = mgr.settings();
+        s.proxy.mode = "manual".into();
+        s.proxy.host = "proxy.example.com".into();
+        s.proxy.port = 3128;
+        s.proxy.username = "bob".into();
+        s.proxy.password = "export-secret-1".into();
+        mgr.update_settings(s).unwrap();
+        let v = exportable_settings(&mgr).unwrap();
+        let text = v.to_string();
+        assert!(!text.contains("export-secret-1") && !text.contains("bob"), "{text}");
+        assert_eq!(v["proxy"]["host"], "proxy.example.com");
+        assert_eq!(v["proxy"]["passwordSet"], false);
+        // the app itself still has them
+        assert_eq!(mgr.settings().proxy.username, "bob");
+        assert!(mgr.settings().proxy.password_set);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn torrent_keys() {
