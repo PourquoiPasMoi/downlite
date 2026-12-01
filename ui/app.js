@@ -39,6 +39,9 @@ const api = {
   playTorrentFile: (id, file) => invoke("play_torrent_file", { id, file }),
   magnetStatus: () => invoke("magnet_handler_status"),
   openDefaultApps: () => invoke("open_default_apps"),
+  pickBackup: (save) => invoke("pick_backup_path", { save }),
+  exportData: (path) => invoke("export_data", { path }),
+  importData: (path) => invoke("import_data", { path }),
 };
 // Events: "downloads:update" and "torrents:update" (full lists),
 // "external:add" (from the browser, the clipboard or a second launch) and
@@ -1266,10 +1269,55 @@ $("#btn-settings").onclick = async () => {
   const s = (state.settings = await guard(api.getSettings()));
   if (!s) return;
   fillSettings(s);
+  backupResult("");
   showSection(openSection);
   openSection = "general";
   dlgSet.showModal();
 };
+// ---------- settings: export and import ----------
+function backupResult(text, bad = false) {
+  const el = $("#b-result");
+  el.textContent = text;
+  el.classList.toggle("hidden", !text);
+  el.classList.toggle("bad", bad);
+}
+const plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
+async function exportBackup(path) {
+  try {
+    const msg = await api.exportData(path);
+    backupResult(`${msg}\n${path}`);
+    toast("Exported");
+  } catch (e) { backupResult(String(e), true); }
+}
+async function importBackup(path) {
+  try {
+    const r = await api.importData(path);
+    // the settings, categories, theme and lists may all have changed
+    state.settings = await api.getSettings();
+    fillSettings(state.settings);
+    applyLook(state.settings.theme, state.settings.accent);
+    applyCategories();
+    await refresh();
+    const lines = [
+      `Downloads: ${r.downloadsAdded} added, ${r.downloadsSkipped} skipped (already in the list)`,
+      r.torrentsAdded || r.torrentsSkipped ? `Torrents: ${r.torrentsAdded} added, ${r.torrentsSkipped} skipped` : "",
+      r.settingsApplied ? "Settings applied" : "",
+      ...r.problems,
+    ].filter(Boolean);
+    backupResult(lines.join("\n"), r.problems.length > 0 && !r.settingsApplied && !r.downloadsAdded);
+    toast(`Imported ${plural(r.downloadsAdded + r.torrentsAdded, "download")}${r.settingsApplied ? " and the settings" : ""}`);
+  } catch (e) { backupResult(String(e), true); }
+}
+// the native Windows dialogs; cancelling returns null
+$("#b-export").onclick = async () => {
+  const path = await guard(api.pickBackup(true));
+  if (path) await exportBackup(path);
+};
+$("#b-import").onclick = async () => {
+  const path = await guard(api.pickBackup(false));
+  if (path) await importBackup(path);
+};
+
 // ---------- settings: theme and accent ----------
 // Choosing previews at once; Save keeps it, closing any other way goes back.
 let look = { theme: "system", accent: "amber" };

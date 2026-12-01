@@ -156,6 +156,59 @@ impl DownloadManager {
         self.job(id).ok().map(|j| view_of(&j))
     }
 
+    /// The list as saved to disk, for an export. Cookies and other headers
+    /// the browser sent are left out: a backup file should be safe to share.
+    pub fn export_records(&self) -> Vec<DownloadRecord> {
+        let mut v: Vec<DownloadRecord> = self
+            .jobs
+            .lock()
+            .unwrap()
+            .values()
+            .map(|j| {
+                let mut r = j.rec.lock().unwrap().clone();
+                r.headers.clear();
+                r
+            })
+            .collect();
+        v.sort_by_key(|r| r.created_at);
+        v
+    }
+
+    /// Add downloads from an export. An address that is already in the list
+    /// (in any state) is skipped. Finished ones stay finished; the rest come
+    /// back stopped and start again from zero, because their partial files are
+    /// not part of the backup. Returns (added, skipped).
+    pub fn import_records(&self, records: Vec<DownloadRecord>) -> (usize, usize) {
+        let (mut added, mut skipped) = (0, 0);
+        {
+            let mut jobs = self.jobs.lock().unwrap();
+            let mut known: std::collections::HashSet<String> =
+                jobs.values().map(|j| j.rec.lock().unwrap().url.trim().to_string()).collect();
+            for mut r in records {
+                r.url = r.url.trim().to_string();
+                if r.url.is_empty() || r.file_name.trim().is_empty() || jobs.contains_key(&r.id) || !known.insert(r.url.clone()) {
+                    skipped += 1;
+                    continue;
+                }
+                r.headers.clear();
+                r.file_name = sanitize_filename(&r.file_name);
+                if r.status != Status::Completed {
+                    r.status = Status::Paused;
+                    r.segments.clear();
+                    r.error = None;
+                    r.completed_at = None;
+                }
+                jobs.insert(r.id.clone(), Job::new(r));
+                added += 1;
+            }
+        }
+        if added > 0 {
+            self.changed();
+            self.save_records();
+        }
+        (added, skipped)
+    }
+
     pub fn settings(&self) -> Settings {
         self.settings.lock().unwrap().clone()
     }

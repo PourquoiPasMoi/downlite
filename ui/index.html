@@ -377,6 +377,7 @@
         <button type="button" data-sec="downloads"><svg class="i"><use href="#i-download"/></svg><span>Downloads</span></button>
         <button type="button" data-sec="categories"><svg class="i"><use href="#i-tag"/></svg><span>Categories</span></button>
         <button type="button" data-sec="torrents"><svg class="i"><use href="#i-magnet"/></svg><span>Torrents</span></button>
+        <button type="button" data-sec="backup"><svg class="i"><use href="#i-package"/></svg><span>Export and import</span></button>
         <button type="button" data-sec="extension"><svg class="i"><use href="#i-puzzle"/></svg><span>Browser extension</span></button>
         <button type="button" data-sec="about"><svg class="i"><use href="#i-info"/></svg><span>About</span></button>
       </nav>
@@ -471,6 +472,20 @@
             <button type="button" class="btn hidden" id="s-default-apps">Open Windows default apps</button>
           </div>
           <p class="muted small">The first torrent starts the torrent engine, and Windows may ask whether DownLite can use the network. Allow it on private networks so other people can connect to you, which makes torrents faster.</p>
+        </section>
+
+        <section class="set-sec hidden" data-sec="backup">
+          <h3>Export and import</h3>
+          <p class="muted">Save your settings and your download list in one file, to keep a copy or to move to another PC, and bring them back from such a file.</p>
+          <div class="version-row">
+            <span class="grow"><strong>Export</strong><br /><span class="muted small">Settings, downloads and torrents. Browser cookies are not included.</span></span>
+            <button type="button" id="b-export" class="btn"><svg class="i"><use href="#i-upload"/></svg>Export to file</button>
+          </div>
+          <div class="version-row">
+            <span class="grow"><strong>Import</strong><br /><span class="muted small">Adds the downloads that are not in your list yet and skips the ones that are. The settings in the file replace your current ones. Unfinished downloads come back stopped and start again from zero.</span></span>
+            <button type="button" id="b-import" class="btn"><svg class="i"><use href="#i-download"/></svg>Import from file</button>
+          </div>
+          <p class="backup-result hidden" id="b-result" role="status"></p>
         </section>
 
         <section class="set-sec hidden" data-sec="extension">

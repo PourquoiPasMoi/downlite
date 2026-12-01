@@ -1,7 +1,9 @@
 mod assoc;
+mod backup;
 mod bridge;
 mod clipboard;
 mod commands;
+mod dialogs;
 pub mod engine;
 mod extension;
 mod stream;
@@ -152,6 +154,27 @@ pub(crate) fn show_main(app: &AppHandle) {
         let _ = w.show();
         let _ = w.set_focus();
     }
+}
+
+/// Validate and save new settings, and apply what they change at once (speed
+/// limits, the magnet handler, starting with Windows). Used by the settings
+/// screen and by an import.
+pub(crate) fn apply_settings(
+    app: &AppHandle,
+    mgr: &Arc<DownloadManager>,
+    hub: &Arc<TorrentHub>,
+    settings: engine::model::Settings,
+) -> Result<engine::model::Settings, String> {
+    let before = mgr.settings().handle_magnets;
+    let saved = mgr.update_settings(settings)?;
+    hub.set_limits(saved.speed_limit_kbps, saved.upload_limit_kbps);
+    if saved.handle_magnets && !before {
+        assoc::register()?;
+    } else if !saved.handle_magnets && before {
+        assoc::unregister();
+    }
+    sync_autostart(app, saved.start_with_windows);
+    Ok(saved)
 }
 
 /// A file address copied to the clipboard: always ask first.
@@ -402,6 +425,9 @@ pub fn run() {
             commands::play_torrent_file,
             commands::magnet_handler_status,
             commands::open_default_apps,
+            commands::pick_backup_path,
+            commands::export_data,
+            commands::import_data,
         ])
         .build(tauri::generate_context!())
         .expect("error while building DownLite");

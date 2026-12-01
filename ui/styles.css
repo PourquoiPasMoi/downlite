@@ -1031,6 +1031,12 @@ dialog.settings form {
 .swatch:active { transform: scale(0.92); }
 .swatch[aria-checked="true"] { box-shadow: 0 0 0 2px var(--card), 0 0 0 4px var(--ac); }
 .swatch:focus-visible { outline-offset: 4px; }
+.backup-result {
+  margin: var(--sp-4) 0 0; padding: var(--sp-2) var(--sp-3); font-size: var(--fs-md); white-space: pre-wrap;
+  background: var(--bg); border: 1px solid var(--line); border-radius: var(--r-md); user-select: text;
+  animation: rise var(--t-mid) var(--ease);
+}
+.backup-result.bad { color: var(--negative); border-color: color-mix(in srgb, var(--negative) 40%, transparent); }
 .set-body .actions { margin-top: auto; padding-top: var(--sp-5); }
 .about { display: flex; align-items: center; gap: var(--sp-4); margin-bottom: var(--sp-2); }
 .about p { margin: var(--sp-1) 0 0; }

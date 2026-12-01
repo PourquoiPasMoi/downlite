@@ -282,14 +282,40 @@ pub fn default_categories() -> Vec<crate::engine::model::Category> {
 
 #[tauri::command]
 pub fn update_settings(app: AppHandle, mgr: Mgr<'_>, hub: Hub<'_>, settings: Settings) -> Result<Settings, String> {
-    let before = mgr.settings().handle_magnets;
-    let saved = mgr.inner().update_settings(settings)?;
-    hub.set_limits(saved.speed_limit_kbps, saved.upload_limit_kbps);
-    if saved.handle_magnets && !before {
-        crate::assoc::register()?;
-    } else if !saved.handle_magnets && before {
-        crate::assoc::unregister();
-    }
-    crate::sync_autostart(&app, saved.start_with_windows);
-    Ok(saved)
+    crate::apply_settings(&app, mgr.inner(), hub.inner(), settings)
+}
+
+// ---------- export / import ----------
+
+/// Native Open / Save as dialog for a backup file. Returns the chosen path,
+/// or null when the person cancelled.
+#[tauri::command]
+pub async fn pick_backup_path(window: tauri::WebviewWindow, save: bool) -> Result<Option<String>, String> {
+    let owner = window.hwnd().map(|h| h.0 as isize).unwrap_or(0);
+    let stamp = chrono::Local::now().format("%Y-%m-%d").to_string();
+    let (title, name) = if save {
+        ("Export settings and downloads", format!("DownLite backup {stamp}.json"))
+    } else {
+        ("Import settings and downloads", String::new())
+    };
+    let picked = tauri::async_runtime::spawn_blocking(move || crate::dialogs::pick_file(owner, save, title, &name))
+        .await
+        .map_err(|e| e.to_string())??;
+    Ok(picked.map(|p| p.to_string_lossy().to_string()))
+}
+
+#[tauri::command]
+pub fn export_data(mgr: Mgr<'_>, hub: Hub<'_>, path: String) -> Result<String, String> {
+    crate::backup::export(std::path::Path::new(&path), mgr.inner(), hub.inner())
+}
+
+#[tauri::command]
+pub async fn import_data(
+    app: AppHandle,
+    mgr: Mgr<'_>,
+    hub: Hub<'_>,
+    path: String,
+) -> Result<crate::backup::ImportReport, String> {
+    let (mgr, hub) = (mgr.inner().clone(), hub.inner().clone());
+    crate::backup::import(&app, std::path::Path::new(&path), &mgr, &hub).await
 }
