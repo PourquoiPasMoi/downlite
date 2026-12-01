@@ -6,6 +6,7 @@ mod commands;
 mod dialogs;
 pub mod engine;
 mod extension;
+mod power;
 mod stream;
 mod torrent;
 mod tray_panel;
@@ -136,20 +137,31 @@ impl EngineEvents for HostEvents {
 
     fn schedule_done(&self, action: &str) {
         self.notify("Scheduled downloads finished", &format!("Action: {action}"));
-        match action {
-            "exit" => self.app.exit(0),
-            "sleep" => {
-                let _ = std::process::Command::new("rundll32.exe")
-                    .args(["powrprof.dll,SetSuspendState", "0,1,0"])
-                    .spawn();
-            }
-            "shutdown" => {
-                // 60 s grace period; `shutdown /a` cancels it.
-                let _ = std::process::Command::new("shutdown")
-                    .args(["/s", "/t", "60", "/c", "DownLite: scheduled downloads finished"])
-                    .spawn();
-            }
-            _ => {}
+        power::run(&self.app, action, "DownLite: scheduled downloads finished");
+    }
+
+    fn others_busy(&self) -> bool {
+        // A seeding torrent is finished; one that is still getting its files is not.
+        self.app.try_state::<Arc<TorrentHub>>().is_some_and(|hub| {
+            hub.list().iter().any(|t| !t.seeding && matches!(t.status, "downloading" | "connecting"))
+        })
+    }
+
+    fn finish_action(&self, action: &str) {
+        let what = match action {
+            "exit" => "DownLite closes",
+            "sleep" => "The computer goes to sleep in 20 seconds",
+            "shutdown" => "The computer shuts down in 60 seconds",
+            _ => return,
+        };
+        self.notify("All downloads finished", what);
+        power::run(&self.app, action, "DownLite: all downloads finished");
+    }
+
+    fn finish_action_changed(&self, action: &str) {
+        // Hidden window: it asks again when it comes back.
+        if ui_visible(&self.app) {
+            let _ = self.app.emit("finish:changed", action);
         }
     }
 }
@@ -438,6 +450,10 @@ pub fn run() {
             commands::verify_checksum,
             commands::cancel_checksum,
             commands::checksum_state,
+            commands::get_finish_action,
+            commands::set_finish_action,
+            commands::power_pending,
+            commands::cancel_power_action,
             commands::remove_completed,
             commands::update_url,
             commands::open_file,

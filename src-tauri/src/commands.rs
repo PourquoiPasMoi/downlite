@@ -105,6 +105,28 @@ pub fn cancel_checksum(mgr: Mgr<'_>, id: String) {
     mgr.cancel_checksum(&id);
 }
 
+/// What happens when everything has finished: none | exit | sleep | shutdown.
+#[tauri::command]
+pub fn get_finish_action(mgr: Mgr<'_>) -> String {
+    mgr.finish_action()
+}
+
+#[tauri::command]
+pub fn set_finish_action(mgr: Mgr<'_>, action: String) -> Result<(), String> {
+    mgr.set_finish_action(&action)
+}
+
+/// A sleep or shut down that is counting down, if any.
+#[tauri::command]
+pub fn power_pending() -> Option<crate::power::PendingView> {
+    crate::power::pending()
+}
+
+#[tauri::command]
+pub fn cancel_power_action(app: AppHandle) -> bool {
+    crate::power::cancel(&app)
+}
+
 #[tauri::command]
 pub fn checksum_state(mgr: Mgr<'_>, id: String) -> ChecksumState {
     mgr.checksum_state(&id)

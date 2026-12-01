@@ -10,6 +10,10 @@ const api = {
   verifyChecksum: (id) => invoke("verify_checksum", { id }),
   cancelChecksum: (id) => invoke("cancel_checksum", { id }),
   checksumState: (id) => invoke("checksum_state", { id }),
+  getFinishAction: () => invoke("get_finish_action"),
+  setFinishAction: (action) => invoke("set_finish_action", { action }),
+  powerPending: () => invoke("power_pending"),
+  cancelPower: () => invoke("cancel_power_action"),
   list: () => invoke("list_downloads"),
   start: (id) => invoke("start_download", { id }),
   stop: (id) => invoke("pause_download", { id }),
@@ -48,6 +52,8 @@ const api = {
 };
 // Events: "downloads:update" and "torrents:update" (full lists),
 // "checksum:update" (progress and result of a checksum calculation),
+// "finish:changed" (the when-everything-finishes choice) and "power:changed"
+// (a sleep or shut down is counting down),
 // "external:add" (from the browser, the clipboard or a second launch) and
 // "torrent:choose" (a torrent with several files was added: pick the files).
 
@@ -1316,6 +1322,74 @@ $("#del-ok").onclick = async () => {
   await refresh();
 };
 
+// ---------- when everything finishes ----------
+// One shot: exit, sleep or shut down when every download and torrent has
+// finished. The engine keeps the choice (not saved, so a restart clears it).
+const WHEN_DONE = {
+  none: "When done",
+  exit: "Exit when done",
+  sleep: "Sleep when done",
+  shutdown: "Shut down when done",
+};
+const WhenDone = (() => {
+  const self = { action: "none" };
+  const menu = $("#donemenu");
+  const btn = $("#btn-whendone");
+  const setOpen = (open) => {
+    menu.classList.toggle("hidden", !open);
+    btn.setAttribute("aria-expanded", String(open));
+  };
+  function paint() {
+    btn.classList.toggle("armed", self.action !== "none");
+    setText($("#whendone-label"), WHEN_DONE[self.action] ?? WHEN_DONE.none);
+    btn.title = self.action === "none" ? "What to do once everything has finished" : `${WHEN_DONE[self.action]}: once, when everything has finished. Click to change`;
+    for (const b of menu.querySelectorAll("[data-action]")) b.setAttribute("aria-checked", String(b.dataset.action === self.action));
+  }
+  self.set = (action) => { self.action = WHEN_DONE[action] ? action : "none"; paint(); };
+  self.sync = async () => { try { self.set(await api.getFinishAction()); } catch { /* not ready */ } };
+  btn.onclick = (e) => { e.stopPropagation(); setOpen(menu.classList.contains("hidden")); };
+  document.addEventListener("click", (e) => { if (!e.target.closest(".menu-wrap")) setOpen(false); });
+  menu.addEventListener("click", async (e) => {
+    const b = e.target.closest("[data-action]");
+    if (!b) return;
+    setOpen(false);
+    const action = b.dataset.action;
+    if ((await guard(api.setFinishAction(action))) === undefined) return; // refused: guard() showed why
+    self.set(action);
+    if (action === "sleep") toast("The computer will go to sleep once everything has finished, after a 20 second warning");
+    else if (action === "shutdown") toast("The computer will shut down once everything has finished, after a 60 second warning");
+    else if (action === "exit") toast("DownLite will close once everything has finished");
+    else toast("Nothing will happen when the downloads finish");
+  });
+  listen("finish:changed", (e) => self.set(e.payload));
+  return self;
+})();
+// A sleep or shut down is counting down: say so, and offer to cancel it.
+const Power = (() => {
+  const self = { p: null };
+  const bar = $("#power-banner");
+  let timer = 0;
+  function tick() {
+    const left = Math.max(0, Math.ceil((self.p.at - Date.now()) / 1000));
+    const what = self.p.action === "sleep" ? "Going to sleep" : "Shutting down";
+    setText($("#power-text"), left > 0 ? `${what} in ${left} s` : `${what} now`);
+  }
+  self.set = (p) => {
+    self.p = p;
+    bar.classList.toggle("hidden", !p);
+    clearInterval(timer);
+    if (p) { tick(); timer = setInterval(tick, 500); }
+  };
+  self.sync = async () => { try { self.set(await api.powerPending()); } catch { /* not ready */ } };
+  $("#power-cancel").onclick = async () => {
+    await guard(api.cancelPower());
+    self.set(null);
+    toast("Cancelled");
+  };
+  listen("power:changed", (e) => self.set(e.payload));
+  return self;
+})();
+
 // ---------- scheduler ----------
 const dlgSched = $("#dlg-sched");
 $("#btn-scheduler").onclick = async () => {
@@ -1671,6 +1745,7 @@ document.addEventListener("paste", (e) => {
 async function refresh() {
   [state.http, state.torrents] = await Promise.all([api.list(), api.listTorrents()]);
   Checksum.sync();
+  if (!document.hidden) { WhenDone.sync(); Power.sync(); }
   mergeItems();
   Flow.sample(state.items);
   Files.check();

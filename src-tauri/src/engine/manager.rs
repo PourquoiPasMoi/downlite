@@ -37,6 +37,26 @@ pub trait EngineEvents: Send + Sync + 'static {
     fn checksum(&self, _id: &str, _state: &ChecksumState) {}
     /// The finished file does not match the checksum that was expected.
     fn hash_mismatch(&self, _download: &DownloadView) {}
+    /// Torrents (which the engine does not know) that are still downloading.
+    /// A seeding torrent counts as finished.
+    fn others_busy(&self) -> bool {
+        false
+    }
+    /// The one-shot "when everything finishes" action is due (exit | sleep | shutdown).
+    fn finish_action(&self, _action: &str) {}
+    /// The one-shot action was set, or reset to "none" after it ran.
+    fn finish_action_changed(&self, _action: &str) {}
+}
+
+/// The one-shot "when everything finishes" choice.
+struct FinishState {
+    /// none | exit | sleep | shutdown
+    action: String,
+    /// Something was running since it was chosen, so its end counts.
+    seen_busy: bool,
+    /// Consecutive idle checks; the action waits for two, so a download that
+    /// is about to be picked from the queue is not mistaken for the end.
+    idle_checks: u32,
 }
 
 /// Progress of a checksum calculation, for the details panel.
@@ -117,6 +137,7 @@ pub struct DownloadManager {
     dirty: AtomicBool,
     scheduler: Mutex<SchedulerState>,
     checks: Mutex<HashMap<String, Arc<CheckJob>>>,
+    finish: Mutex<FinishState>,
 }
 
 impl DownloadManager {
@@ -166,6 +187,7 @@ impl DownloadManager {
             dirty: AtomicBool::new(true),
             scheduler: Mutex::new(SchedulerState::default()),
             checks: Mutex::new(HashMap::new()),
+            finish: Mutex::new(FinishState { action: "none".into(), seen_busy: false, idle_checks: 0 }),
         });
         mgr.spawn_ticker();
         mgr
@@ -539,6 +561,75 @@ impl DownloadManager {
         Ok(new)
     }
 
+    // ---------- when everything finishes ----------
+
+    /// Is anything downloading, waiting for a slot or waiting for the network?
+    /// Torrents count through the host; a seeding one does not.
+    fn busy(&self) -> bool {
+        let http = self.all_jobs().iter().any(|j| {
+            let s = j.rec.lock().unwrap().status;
+            s.is_active() || s == Status::Queued
+        });
+        http || self.events.others_busy()
+    }
+
+    /// Choose what happens once everything has finished: none | exit | sleep |
+    /// shutdown. It happens once, then goes back to none (and it is not saved,
+    /// so a restart clears it). If nothing is running yet, it waits for the
+    /// first download to start and fires when the last one ends.
+    pub fn set_finish_action(&self, action: &str) -> Result<(), String> {
+        if !["none", "exit", "sleep", "shutdown"].contains(&action) {
+            return Err(format!("Unknown action \"{action}\""));
+        }
+        let busy = self.busy();
+        {
+            let mut f = self.finish.lock().unwrap();
+            f.action = action.to_string();
+            f.seen_busy = busy;
+            f.idle_checks = 0;
+        }
+        self.events.finish_action_changed(action);
+        Ok(())
+    }
+
+    pub fn finish_action(&self) -> String {
+        self.finish.lock().unwrap().action.clone()
+    }
+
+    /// Called about once a second.
+    fn check_finish(&self) {
+        if self.finish.lock().unwrap().action == "none" {
+            return;
+        }
+        let busy = self.busy();
+        let due = {
+            let mut f = self.finish.lock().unwrap();
+            if f.action == "none" {
+                return;
+            }
+            if busy {
+                f.seen_busy = true;
+                f.idle_checks = 0;
+                None
+            } else if f.seen_busy {
+                f.idle_checks += 1;
+                if f.idle_checks >= 2 {
+                    f.seen_busy = false;
+                    f.idle_checks = 0;
+                    Some(std::mem::replace(&mut f.action, "none".into()))
+                } else {
+                    None
+                }
+            } else {
+                None
+            }
+        };
+        if let Some(action) = due {
+            self.events.finish_action_changed("none");
+            self.events.finish_action(&action);
+        }
+    }
+
     // ---------- checksums ----------
 
     /// Calculate SHA-256, SHA-1 and MD5 of a finished download in the
@@ -838,6 +929,9 @@ impl DownloadManager {
                 }
                 if tick % 4 == 0 {
                     m.check_schedule();
+                }
+                if tick % 2 == 0 {
+                    m.check_finish();
                 }
             }
         });

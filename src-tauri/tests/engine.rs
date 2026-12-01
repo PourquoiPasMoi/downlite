@@ -168,6 +168,9 @@ async fn dynamic_segmentation_splits_slow_segment() {
 #[derive(Default)]
 struct Spy {
     mismatches: std::sync::Mutex<Vec<String>>,
+    done_actions: std::sync::Mutex<Vec<String>>,
+    /// Pretend a torrent is still downloading.
+    others: std::sync::atomic::AtomicBool,
 }
 
 struct SpyEvents(Arc<Spy>);
@@ -176,6 +179,12 @@ impl downlite_lib::engine::manager::EngineEvents for SpyEvents {
     fn updated(&self, _list: Vec<DownloadView>) {}
     fn hash_mismatch(&self, d: &DownloadView) {
         self.0.mismatches.lock().unwrap().push(d.file_name.clone());
+    }
+    fn others_busy(&self) -> bool {
+        self.0.others.load(std::sync::atomic::Ordering::Relaxed)
+    }
+    fn finish_action(&self, action: &str) {
+        self.0.done_actions.lock().unwrap().push(action.to_string());
     }
 }
 
@@ -278,4 +287,57 @@ async fn checksum_can_be_cancelled() {
     });
     assert_eq!(res.unwrap_err(), "Cancelled");
     assert!(calls > 5);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn finish_action_fires_once_when_everything_is_done() {
+    use std::sync::atomic::Ordering;
+    let data = test_data(4 * 1024 * 1024);
+    let slow = serve(data.clone(), true, 512 * 1024).await; // about 1 s a segment
+    let fast = serve(data.clone(), true, 0).await;
+    let dir = temp_dir("finish");
+    let spy = Arc::new(Spy::default());
+    let mgr = DownloadManager::new(Box::new(SpyEvents(spy.clone())), dir.join("data"), dir.join("dl"));
+
+    assert!(mgr.set_finish_action("reboot").is_err());
+    assert_eq!(mgr.finish_action(), "none");
+
+    // Armed while nothing runs: it waits, it does not fire at once.
+    mgr.set_finish_action("exit").unwrap();
+    tokio::time::sleep(Duration::from_millis(3500)).await;
+    assert!(spy.done_actions.lock().unwrap().is_empty());
+    assert_eq!(mgr.finish_action(), "exit");
+
+    // A slow and a fast download: the fast one ending is not "everything".
+    let s = mgr.add(slow, Some("slow.bin".into()), None, true, vec![]).await.unwrap();
+    let f = mgr.add(fast, Some("fast.bin".into()), None, true, vec![]).await.unwrap();
+    wait_for(&mgr, &f.id, 30, |d| d.status == Status::Completed).await;
+    assert!(spy.done_actions.lock().unwrap().is_empty(), "fired while the slow one was still running");
+    wait_for(&mgr, &s.id, 60, |d| d.status == Status::Completed).await;
+
+    // A torrent that is still downloading keeps it waiting.
+    spy.others.store(true, Ordering::Relaxed);
+    tokio::time::sleep(Duration::from_millis(3500)).await;
+    assert!(spy.done_actions.lock().unwrap().is_empty(), "fired while a torrent was still downloading");
+    spy.others.store(false, Ordering::Relaxed);
+
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while spy.done_actions.lock().unwrap().is_empty() {
+        assert!(Instant::now() < deadline, "the action never fired");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(spy.done_actions.lock().unwrap().as_slice(), ["exit".to_string()]);
+    assert_eq!(mgr.finish_action(), "none", "it resets after firing");
+
+    // And it only fires once.
+    tokio::time::sleep(Duration::from_millis(3500)).await;
+    assert_eq!(spy.done_actions.lock().unwrap().len(), 1);
+
+    // Armed again, then switched off: nothing fires.
+    mgr.set_finish_action("shutdown").unwrap();
+    mgr.set_finish_action("none").unwrap();
+    let again = mgr.add(serve(data.clone(), true, 0).await, Some("again.bin".into()), None, true, vec![]).await.unwrap();
+    wait_for(&mgr, &again.id, 30, |d| d.status == Status::Completed).await;
+    tokio::time::sleep(Duration::from_millis(3500)).await;
+    assert_eq!(spy.done_actions.lock().unwrap().len(), 1);
 }

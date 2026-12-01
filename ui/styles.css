@@ -340,6 +340,10 @@ button { font: inherit; color: inherit; }
 @container bar (max-width: 1000px) {
   .tool-group .lbl, #btn-scheduler .lbl { display: none; }
   .tool-group .btn, #btn-scheduler { width: var(--ctl); padding: 0; }
+  #btn-whendone .lbl { display: none; }
+}
+@container bar (max-width: 1180px) {
+  #btn-whendone:not(.armed) .lbl { display: none; }
 }
 @container bar (max-width: 900px) {
   .search-keys { display: none; }
@@ -383,6 +387,27 @@ button { font: inherit; color: inherit; }
 .menu button.danger-item:hover:not(:disabled), .menu button.danger-item:hover:not(:disabled) .i { color: var(--negative); }
 .menu button:disabled { color: var(--muted); opacity: 0.45; cursor: default; }
 .menu hr { border: 0; border-top: 1px solid var(--line); margin: var(--sp-1) calc(-1 * var(--sp-1)); }
+/* "when done" menu: a tick marks the chosen one; armed shows in the accent */
+#donemenu { min-width: calc(260 * var(--u)); }
+#donemenu button .tick { opacity: 0; transform: scale(0.6); color: var(--ui-accent-ink); }
+#donemenu button[aria-checked="true"] .tick { opacity: 1; transform: none; }
+#donemenu button[aria-checked="true"] { font-weight: 500; }
+.menu-note { margin: var(--sp-1) var(--sp-2) var(--sp-1); max-width: calc(250 * var(--u)); }
+#btn-whendone.armed { color: var(--ui-accent-ink); }
+#btn-whendone.armed .i { color: var(--ui-accent-ink); }
+#btn-whendone[aria-expanded="true"] .ip-chev { transform: rotate(180deg); transform-origin: 12px 12px; }
+/* a sleep or shut down is counting down */
+.power-banner {
+  position: fixed; bottom: var(--sp-5); left: 50%; z-index: 70;
+  display: flex; align-items: center; gap: var(--sp-3);
+  max-width: min(calc(560 * var(--u)), 90vw); padding: var(--sp-2) var(--sp-2) var(--sp-2) var(--sp-4);
+  font-size: var(--fs-md); color: var(--text);
+  background: var(--card); border: 1px solid var(--ui-accent); border-radius: var(--r-lg);
+  box-shadow: var(--shadow-menu);
+  transform: translateX(-50%);
+  animation: toast-in var(--t-slow) var(--ease);
+}
+.power-banner .i { color: var(--ui-accent-ink); }
 @keyframes menu-in { from { opacity: 0; transform: translateY(-4px) scale(0.98); } to { opacity: 1; transform: none; } }
 
 /* ---------- layout ---------- */
