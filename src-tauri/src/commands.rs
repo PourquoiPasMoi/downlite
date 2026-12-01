@@ -319,3 +319,34 @@ pub async fn import_data(
     let (mgr, hub) = (mgr.inner().clone(), hub.inner().clone());
     crate::backup::import(&app, std::path::Path::new(&path), &mgr, &hub).await
 }
+
+// ---------- tray panel ----------
+
+/// Open the tray panel at its default place (bottom right of the screen). A
+/// click on the tray icon opens it next to the icon instead.
+#[tauri::command]
+pub fn show_tray_panel(app: AppHandle) {
+    crate::tray_panel::show(&app, None);
+}
+
+/// The panel page has drawn: show the window.
+#[tauri::command]
+pub fn tray_panel_ready(app: AppHandle) {
+    crate::tray_panel::ready(&app);
+}
+
+#[tauri::command]
+pub fn tray_panel_resize(app: AppHandle, height: f64) {
+    crate::tray_panel::resize(&app, height);
+}
+
+#[tauri::command]
+pub fn tray_panel_hide(app: AppHandle) {
+    crate::tray_panel::hide(&app);
+}
+
+#[tauri::command]
+pub fn tray_panel_open_app(app: AppHandle) {
+    crate::tray_panel::hide(&app);
+    crate::show_main(&app);
+}

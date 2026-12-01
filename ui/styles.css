@@ -1185,6 +1185,32 @@ button.cat-icon[aria-expanded="true"] { color: var(--ui-accent-ink); border-colo
 .cat-card label { margin-bottom: var(--sp-3); }
 @media (max-width: 760px) { .cat-fields { grid-template-columns: 1fr; gap: 0; } }
 
+/* ---------- tray panel (tray.html) ---------- */
+body.tray { display: block; background: var(--card); }
+body.tray::after { content: ""; position: fixed; inset: 0; pointer-events: none; border: 1px solid var(--line-strong); border-radius: inherit; }
+.tp { display: flex; flex-direction: column; padding: var(--sp-3) var(--sp-3) var(--sp-3); animation: rise var(--t-slow) var(--ease); }
+.tp-head { display: flex; align-items: center; gap: var(--sp-3); padding: 0 var(--sp-1) var(--sp-3); }
+.tp-speeds { display: flex; align-items: center; gap: var(--sp-4); font-size: var(--fs-md); color: var(--text); }
+.tp-speeds .i { width: calc(14 * var(--u)); height: calc(14 * var(--u)); }
+.tp-down .i { color: var(--ui-accent-ink); }
+.tp-up .i { color: var(--muted); }
+.tp-down, .tp-up { display: inline-flex; align-items: center; gap: var(--sp-1); }
+.tp-count { font-size: var(--fs-sm); color: var(--muted); white-space: nowrap; }
+.tp-list {
+  max-height: calc(6.5 * 48 * var(--u)); overflow-y: auto; margin: 0 calc(-1 * var(--sp-1));
+  border-top: 1px solid var(--line); border-bottom: 1px solid var(--line);
+}
+.tp-list[data-more]:not([data-more=""])::after {
+  content: attr(data-more); display: block; padding: var(--sp-2) var(--sp-3); font-size: var(--fs-sm); color: var(--muted);
+}
+.tp-row { display: flex; flex-direction: column; gap: 6px; padding: var(--sp-2) var(--sp-3); transition: background-color var(--t-fast) var(--ease); }
+.tp-row:hover { background: var(--hover); }
+.tp-line { display: flex; align-items: baseline; gap: var(--sp-3); min-width: 0; }
+.tp-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--fs-md); }
+.tp-sp { flex-shrink: 0; color: var(--text-2); }
+.tp-empty { margin: 0; padding: var(--sp-4) var(--sp-1); text-align: center; color: var(--muted); font-size: var(--fs-md); border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
+.tp-actions { display: flex; align-items: center; gap: var(--sp-2); padding-top: var(--sp-3); }
+
 /* ---------- scrollbars: thin, rounded, amber on hover ---------- */
 ::-webkit-scrollbar { width: 12px; height: 12px; }
 ::-webkit-scrollbar-track, ::-webkit-scrollbar-corner { background: transparent; }

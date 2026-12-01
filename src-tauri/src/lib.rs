@@ -8,6 +8,7 @@ pub mod engine;
 mod extension;
 mod stream;
 mod torrent;
+mod tray_panel;
 mod updater;
 
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -298,15 +299,16 @@ fn build_tray(app: &tauri::App) -> tauri::Result<()> {
                 _ => {}
             }
         })
-        .on_tray_icon_event(|tray, event| {
-            if let TrayIconEvent::Click {
-                button: MouseButton::Left,
-                button_state: MouseButtonState::Up,
-                ..
-            } = event
-            {
+        .on_tray_icon_event(|tray, event| match event {
+            // Left click: the small panel. Right click keeps the menu.
+            TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, rect, .. } => {
+                tray_panel::toggle(tray.app_handle(), Some(tray_panel::anchor_from(&rect, 1.0)));
+            }
+            TrayIconEvent::DoubleClick { button: MouseButton::Left, .. } => {
+                tray_panel::hide(tray.app_handle());
                 show_main(tray.app_handle());
             }
+            _ => {}
         })
         .build(app)?;
     Ok(())
@@ -373,6 +375,18 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(|window, event| {
+            // The tray panel closes when it loses the focus.
+            if window.label() == tray_panel::LABEL {
+                if let WindowEvent::Focused(false) = event {
+                    tray_panel::on_blur(window.app_handle());
+                }
+                return;
+            }
+            // The panel window may exist (hidden), so closing the last real
+            // window no longer ends the app by itself.
+            if let WindowEvent::Destroyed = event {
+                window.app_handle().exit(0);
+            }
             if let WindowEvent::Focused(true) = event {
                 catch_up_ui(window.app_handle());
             }
@@ -428,6 +442,11 @@ pub fn run() {
             commands::pick_backup_path,
             commands::export_data,
             commands::import_data,
+            commands::show_tray_panel,
+            commands::tray_panel_ready,
+            commands::tray_panel_resize,
+            commands::tray_panel_hide,
+            commands::tray_panel_open_app,
         ])
         .build(tauri::generate_context!())
         .expect("error while building DownLite");

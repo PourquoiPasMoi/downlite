@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>DownLite</title>
+  <link rel="stylesheet" href="styles.css" />
+  <script src="theme.js"></script>
+</head>
+<body class="tray">
+  <!-- The little panel a left click on the tray icon opens (see tray_panel.rs).
+       It only receives progress while it is on screen. -->
+  <svg width="0" height="0" style="position:absolute" aria-hidden="true">
+    <defs>
+      <symbol id="i-play" viewBox="0 0 24 24"><path class="ip-tri" d="M7 4l12 8-12 8z"/></symbol>
+      <symbol id="i-stop" viewBox="0 0 24 24"><rect class="ip-sq" width="13" height="13" x="5.5" y="5.5" rx="2"/></symbol>
+      <symbol id="i-open" viewBox="0 0 24 24"><g class="ip-out"><path d="M15 3h6v6"/><path d="M10 14 21 3"/></g><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/></symbol>
+      <symbol id="i-down" viewBox="0 0 24 24"><path d="M12 5v14"/><path d="m19 12-7 7-7-7"/></symbol>
+      <symbol id="i-up" viewBox="0 0 24 24"><path d="M12 19V5"/><path d="m5 12 7-7 7 7"/></symbol>
+    </defs>
+  </svg>
+
+  <main class="tp" id="tp">
+    <header class="tp-head">
+      <div class="tp-speeds mono">
+        <span class="tp-down" title="Download speed"><svg class="i"><use href="#i-down"/></svg><span id="tp-down">0 B/s</span></span>
+        <span class="tp-up" title="Upload speed"><svg class="i"><use href="#i-up"/></svg><span id="tp-up">0 B/s</span></span>
+      </div>
+      <span class="grow"></span>
+      <span class="tp-count" id="tp-count"></span>
+    </header>
+    <div class="tp-list" id="tp-list" role="list"></div>
+    <p class="tp-empty" id="tp-empty">Nothing is downloading</p>
+    <footer class="tp-actions">
+      <button type="button" id="tp-resume" class="btn" title="Resume all"><svg class="i"><use href="#i-play"/></svg>Resume all</button>
+      <button type="button" id="tp-stop" class="btn" title="Stop all"><svg class="i"><use href="#i-stop"/></svg>Stop all</button>
+      <span class="grow"></span>
+      <button type="button" id="tp-open" class="btn primary" title="Open DownLite"><svg class="i"><use href="#i-open"/></svg>Open app</button>
+    </footer>
+  </main>
+
+  <script src="tray.js"></script>
+</body>
+</html>

@@ -42,7 +42,10 @@ The app is a single 9 MB executable that uses about 30 MB of memory. It draws it
 
 ### Organizing
 
-- Files are sorted into Compressed, Documents, Music, Programs and Video folders by extension, or saved to one folder if you turn that off.
+- Files are sorted into Compressed, Documents, Music, Programs and Video folders by extension, or saved to one folder if you turn that off. Settings → Categories lets you add, rename and delete categories and choose their file types and folders.
+- Search the list as you type (Ctrl+F, Esc clears) and click a column header to sort by name, size, progress, speed or date. The sort is remembered.
+- Settings → General has a theme (System, Dark, Light) and a few accent colours. Settings → Export and import saves your settings and download list to one file and merges them back.
+- A left click on the tray icon opens a small panel with the total speed, the running downloads, Resume all, Stop all and Open app. A right click keeps the menu.
 - A file name that already exists gets a number, like `report (1).pdf`.
 - When a link expires, "Change address" points the download at a fresh link and keeps the progress, provided it is the same file.
 - Right-click a download to open it, show it in its folder, copy its address, download it again or delete it.
@@ -57,7 +60,7 @@ The panel at the bottom shows the selected download. The flow chart plots the la
 
 ![Add download dialog with a checked address](docs/screenshots/add-download.png)
 
-- Paste an address anywhere in the window, press Ctrl+N, or paste several addresses at once, one per line.
+- Paste an address anywhere in the window, press Ctrl+N, or paste several addresses at once, one per line. "Import from file" adds the links of a .txt file, and you can drop a link or selected text from a browser, or a .txt list, on the window.
 - "Check address" reads the file name, size and type from the server before you start.
 - Copying a link to a file anywhere in Windows (a `.zip`, `.exe`, `.iso`, `.mp4` and so on) or a magnet link brings up the dialog with the address filled in. Turn this off in Settings.
 - The browser extension hands downloads from Chrome, Edge or Brave to the app, together with the cookies and referrer, so downloads behind a login still work.
