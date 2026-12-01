@@ -34,6 +34,15 @@ The app is a single 9 MB executable that uses about 30 MB of memory. It draws it
 - Proxy: Settings → Network uses no proxy, the one Windows is set to use, or a manual HTTP, HTTPS or SOCKS5 proxy with an optional user name and password. It applies to downloads, address checks and update checks. Torrents do not use it.
 - Logins: when a site asks for a user name and password (HTTP Basic), DownLite asks for them and can remember them for that site. Remembered logins and the proxy password are encrypted with Windows DPAPI in their own file, and are never part of the settings file or an export.
 
+### Videos and streams
+
+- The browser extension notices video and audio on the page you are watching: plain files, HLS playlists (.m3u8) and DASH manifests (.mpd). The icon shows how many, and its window lists them with a "Download with DownLite" button each. Live streams and protected (DRM) ones are listed but cannot be sent, and it says why.
+- DownLite saves HLS and DASH streams by itself, with no other program. Add download lists the qualities of a stream (resolution and bit rate, with a rough size) and you pick one. The parts are fetched over several connections with the same speed limits, proxy and retries as any download, kept in a `<name>.parts` folder, and joined into one file (`.ts`, `.mp4`, `.webm`). Stop and Resume keep every finished part.
+- HLS: master and media playlists, AES-128 encryption (key address and IV), byte-range parts and fMP4 initialisation sections. DASH: one period with a segment template (timeline or fixed length), a segment list, or a single file.
+- When a stream keeps its sound apart from the picture, the sound is saved as a second file next to the video (`name (audio).m4a`), and the window says so. They are not joined, because that needs ffmpeg.
+- Not supported, and said so in the window: live streams (no end yet), protected streams (SAMPLE-AES, Widevine, FairPlay, PlayReady: DownLite does not try to get around any protection), and DASH with more than one period.
+- Optional, off by default: Settings, Videos, "Use yt-dlp for sites DownLite can't read directly". Choose an existing yt-dlp.exe, or press the download button, which first shows the size of the official release and downloads it only on the second press. With it on, Add download offers "Get with yt-dlp" for a page address: it lists the formats (single files only, unless ffmpeg is installed), and the download runs as a normal row. Stop ends the yt-dlp process, Resume carries on from its partial file.
+
 ### Torrents
 
 - Paste a magnet link in Add download, drop `.torrent` files on the window, pick one with the "Torrent file" button, or right-click a magnet link in the browser.
@@ -104,6 +113,8 @@ The extension is built into the app. Open Settings, then Browser extension, and 
 4. Click "Load unpacked" and choose the `DownLite Extension` folder.
 5. Pin it. Its popup says "Connected to DownLite", and the Settings page shows it as connected.
 
+The extension needs the `webRequest` permission (on top of downloads, contextMenus, cookies and storage) to see which videos a page loads. It only watches: it never blocks or changes a request, and it keeps what it finds in memory, per tab, until the tab closes. "Look for videos and streams on pages" in its window turns this off.
+
 The extension talks to the app on `127.0.0.1:47321`. That endpoint only accepts requests that come from an extension and carry its header, so web pages cannot add downloads. When the app is not running, the browser downloads the file itself.
 
 ## Keyboard
@@ -135,7 +146,11 @@ cd src-tauri
 cargo test
 ```
 
-The tests start a local HTTP server and check segmented downloads byte for byte, stop and resume, splitting of a slow part, and servers without range support.
+The tests start a local HTTP server and check segmented downloads byte for byte, stop and resume, splitting of a slow part, and servers without range support. `tests/streams.rs` makes small HLS and DASH streams (plain, AES-128, byte ranges, fMP4, a separate audio rendition) and checks the joined files, stop and resume per part, the speed limit and proxy, and the refusals. `tests/ytdlp.rs` runs against a stand-in program built from `tests/fixtures/ytdlp_stub.rs`; the real yt-dlp is never downloaded. The extension's detection has Node tests:
+
+```bash
+node --test tests/extension.test.js
+```
 
 ## Project layout
 
