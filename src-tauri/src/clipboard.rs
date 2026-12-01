@@ -9,7 +9,8 @@ use std::time::Duration;
 use tauri::{AppHandle, Manager};
 
 use crate::bridge::ExternalDownload;
-use crate::engine::util::{category_for, filename_from_url};
+use crate::engine::model::Category;
+use crate::engine::util::{classify, filename_from_url};
 use crate::engine::DownloadManager;
 
 const POLL: Duration = Duration::from_millis(700);
@@ -36,7 +37,8 @@ pub fn start(app: AppHandle) {
                 continue;
             }
             last_text = text.clone();
-            if let Some(url) = download_link(&text) {
+            let cats = mgr.settings().categories;
+            if let Some(url) = download_link(&text, &cats) {
                 if !mgr.has_url(&url) {
                     crate::on_clipboard_link(
                         &app,
@@ -56,7 +58,7 @@ pub fn start(app: AppHandle) {
 
 /// A single http(s) address whose path ends in a known file type, a link
 /// to a .torrent file, or a magnet link.
-fn download_link(text: &str) -> Option<String> {
+fn download_link(text: &str, categories: &[Category]) -> Option<String> {
     if text.len() > 4096 || text.chars().any(char::is_whitespace) {
         return None;
     }
@@ -68,7 +70,7 @@ fn download_link(text: &str) -> Option<String> {
         return None;
     }
     let name = filename_from_url(&url)?;
-    (category_for(&name) != "General").then(|| text.to_string())
+    classify(categories, &name).map(|_| text.to_string())
 }
 
 fn read_text() -> Option<String> {
@@ -88,7 +90,12 @@ fn sequence() -> u32 {
 
 #[cfg(test)]
 mod tests {
-    use super::download_link;
+    use super::download_link as link;
+    use crate::engine::model::default_categories;
+
+    fn download_link(text: &str) -> Option<String> {
+        link(text, &default_categories())
+    }
 
     #[test]
     fn detects_file_links_only() {

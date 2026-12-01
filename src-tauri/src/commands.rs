@@ -274,6 +274,12 @@ pub fn get_settings(mgr: Mgr<'_>) -> Settings {
     mgr.settings()
 }
 
+/// The categories of a fresh install, for "Restore defaults".
+#[tauri::command]
+pub fn default_categories() -> Vec<crate::engine::model::Category> {
+    crate::engine::model::default_categories()
+}
+
 #[tauri::command]
 pub fn update_settings(app: AppHandle, mgr: Mgr<'_>, hub: Hub<'_>, settings: Settings) -> Result<Settings, String> {
     let before = mgr.settings().handle_magnets;

@@ -113,6 +113,60 @@ pub struct DownloadView {
     pub segments: Vec<SegmentView>,
 }
 
+/// Name of the category for files that match no other one.
+pub const GENERAL: &str = "General";
+/// Name of the category every torrent belongs to.
+pub const TORRENTS: &str = "Torrents";
+/// Icons a category can use (the UI draws them from its own sprite).
+pub const CATEGORY_ICONS: [&str; 8] = ["tag", "package", "doc", "music", "app", "film", "file", "folder"];
+
+/// A group of file types and where it is saved.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Category {
+    pub name: String,
+    /// Lower case, no dot.
+    pub extensions: Vec<String>,
+    /// A sub-folder of the download folder, a full path, or empty for the
+    /// download folder itself.
+    pub folder: String,
+    pub icon: String,
+}
+
+impl Default for Category {
+    fn default() -> Self {
+        Self { name: String::new(), extensions: Vec::new(), folder: String::new(), icon: "tag".into() }
+    }
+}
+
+/// The categories a fresh install starts with (General and Torrents are
+/// built in and not part of this list).
+pub fn default_categories() -> Vec<Category> {
+    let make = |name: &str, icon: &str, exts: &[&str]| Category {
+        name: name.into(),
+        extensions: exts.iter().map(|e| e.to_string()).collect(),
+        folder: name.into(),
+        icon: icon.into(),
+    };
+    vec![
+        make("Compressed", "package", &[
+            "zip", "rar", "7z", "gz", "tgz", "tar", "bz2", "xz", "zst", "arj", "cab", "lzh", "z", "iso", "img",
+        ]),
+        make("Documents", "doc", &[
+            "pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "txt", "rtf", "odt", "ods", "odp", "epub", "csv", "md",
+        ]),
+        make("Music", "music", &[
+            "mp3", "wav", "flac", "aac", "ogg", "m4a", "wma", "opus", "aif", "aiff", "mid", "midi",
+        ]),
+        make("Programs", "app", &[
+            "exe", "msi", "msix", "appx", "apk", "dmg", "pkg", "deb", "rpm", "bat", "appimage",
+        ]),
+        make("Video", "film", &[
+            "mp4", "mkv", "avi", "mov", "wmv", "webm", "flv", "m4v", "mpg", "mpeg", "3gp", "ts", "ogv",
+        ]),
+    ]
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Settings {
@@ -143,6 +197,12 @@ pub struct Settings {
     pub seed_ratio: f64,
     /// Open magnet links and .torrent files with DownLite.
     pub handle_magnets: bool,
+    /// File types and their folders; a file that matches none is General.
+    pub categories: Vec<Category>,
+    /// Folder of General files (empty: the download folder itself).
+    pub general_folder: String,
+    /// Folder of torrents.
+    pub torrent_folder: String,
     pub schedule: Schedule,
 }
 
@@ -190,6 +250,9 @@ impl Default for Settings {
             upload_limit_kbps: 0,
             seed_ratio: 0.0,
             handle_magnets: true,
+            categories: default_categories(),
+            general_folder: String::new(),
+            torrent_folder: TORRENTS.into(),
             schedule: Schedule::default(),
         }
     }
@@ -206,4 +269,55 @@ pub struct ProbeInfo {
     pub content_type: Option<String>,
     pub category: String,
     pub suggested_dir: String,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::engine::util::{category_for, check_folder, classify, folder_path};
+    use std::path::Path;
+
+    #[test]
+    fn old_settings_file_still_loads() {
+        // A 1.3.0 file: none of the category or appearance fields.
+        let old = r#"{"downloadDir":"D:\\Dl","connections":4,"categorize":true,"schedule":{"enabled":true}}"#;
+        let s: Settings = serde_json::from_str(old).unwrap();
+        assert_eq!(s.connections, 4);
+        assert_eq!(s.categories, default_categories());
+        assert_eq!(s.torrent_folder, "Torrents");
+        assert_eq!(s.general_folder, "");
+        assert!(s.schedule.enabled && s.schedule.stop_time == "07:00");
+    }
+
+    #[test]
+    fn default_categories_match_the_old_fixed_ones() {
+        for (file, cat) in [
+            ("a.zip", "Compressed"), ("b.ISO", "Compressed"), ("c.pdf", "Documents"), ("d.md", "Documents"),
+            ("e.flac", "Music"), ("f.exe", "Programs"), ("g.appimage", "Programs"), ("h.mkv", "Video"),
+            ("i.ts", "Video"), ("j.unknown", "General"), ("noext", "General"),
+        ] {
+            assert_eq!(category_for(file), cat, "{file}");
+        }
+        // Default folders are the category names, as before.
+        for c in default_categories() {
+            assert_eq!(c.folder, c.name);
+        }
+    }
+
+    #[test]
+    fn custom_categories_classify_and_place() {
+        let cats = vec![
+            Category { name: "Fonts".into(), extensions: vec!["ttf".into(), "otf".into()], folder: "Fonts".into(), icon: "tag".into() },
+            Category { name: "Zips".into(), extensions: vec!["zip".into()], folder: r"D:\Zips".into(), icon: "package".into() },
+        ];
+        assert_eq!(classify(&cats, "x.TTF").unwrap().name, "Fonts");
+        assert_eq!(classify(&cats, "x.zip").unwrap().name, "Zips");
+        assert!(classify(&cats, "x.mp4").is_none()); // no Video category any more: General
+        let base = Path::new(r"C:\Downloads");
+        assert_eq!(folder_path(base, "Fonts"), Path::new(r"C:\Downloads\Fonts"));
+        assert_eq!(folder_path(base, r"D:\Zips"), Path::new(r"D:\Zips"));
+        assert_eq!(folder_path(base, ""), base);
+        assert!(check_folder(r"D:\Zips").is_ok() && check_folder(r"Fonts\Web").is_ok());
+        assert!(check_folder(r"..\x").is_err() && check_folder("a|b").is_err() && check_folder("C:x").is_err());
+    }
 }

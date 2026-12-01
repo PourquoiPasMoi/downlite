@@ -68,6 +68,7 @@
       <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4M12 8h.01"/></symbol>
       <symbol id="i-upload" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><g class="ip-up"><path d="m17 8-5-5-5 5"/><path d="M12 3v12"/></g></symbol>
       <symbol id="i-list" viewBox="0 0 24 24"><path d="m3 17 2 2 4-4"/><path d="m3 7 2 2 4-4"/><path d="M13 6h8"/><path d="M13 12h8"/><path d="M13 18h8"/></symbol>
+      <symbol id="i-tag" viewBox="0 0 24 24"><path d="M12.586 2.586A2 2 0 0 0 11.172 2H4a2 2 0 0 0-2 2v7.172a2 2 0 0 0 .586 1.414l8.704 8.704a2.426 2.426 0 0 0 3.42 0l6.58-6.58a2.426 2.426 0 0 0 0-3.42z"/><circle cx="7.5" cy="7.5" r=".6"/></symbol>
       <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7.5"/><path class="ip-handle" d="m21 21-4.3-4.3"/></symbol>
       <symbol id="i-x" viewBox="0 0 24 24"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></symbol>
       <symbol id="i-sort" viewBox="0 0 24 24"><path d="M12 19V5"/><path d="m5 12 7-7 7 7"/></symbol>
@@ -118,6 +119,7 @@
     <nav class="sidebar" id="sidebar" aria-label="Filters">
       <div class="group-title">Categories</div>
       <button type="button" data-filter="all" class="active" title="All downloads"><svg class="i"><use href="#i-inbox"/></svg><span class="nav-label">All downloads</span><span class="count"></span></button>
+      <div id="cat-nav" class="nav-cats">
       <button type="button" data-filter="cat:Compressed" title="Compressed"><svg class="i"><use href="#i-package"/></svg><span class="nav-label">Compressed</span><span class="count"></span></button>
       <button type="button" data-filter="cat:Documents" title="Documents"><svg class="i"><use href="#i-doc"/></svg><span class="nav-label">Documents</span><span class="count"></span></button>
       <button type="button" data-filter="cat:Music" title="Music"><svg class="i"><use href="#i-music"/></svg><span class="nav-label">Music</span><span class="count"></span></button>
@@ -125,6 +127,7 @@
       <button type="button" data-filter="cat:Video" title="Video"><svg class="i"><use href="#i-film"/></svg><span class="nav-label">Video</span><span class="count"></span></button>
       <button type="button" data-filter="cat:General" title="General"><svg class="i"><use href="#i-file"/></svg><span class="nav-label">General</span><span class="count"></span></button>
       <button type="button" data-filter="cat:Torrents" title="Torrents"><svg class="i"><use href="#i-magnet"/></svg><span class="nav-label">Torrents</span><span class="count"></span></button>
+      </div>
       <div class="group-title">Status</div>
       <button type="button" data-filter="active" title="Downloading"><svg class="i"><use href="#i-arrow-line"/></svg><span class="nav-label">Downloading</span><span class="count"></span></button>
       <button type="button" data-filter="unfinished" title="Unfinished"><svg class="i"><use href="#i-partial"/></svg><span class="nav-label">Unfinished</span><span class="count"></span></button>
@@ -371,6 +374,7 @@
         <h2>Settings</h2>
         <button type="button" data-sec="general" class="active"><svg class="i"><use href="#i-sliders"/></svg><span>General</span></button>
         <button type="button" data-sec="downloads"><svg class="i"><use href="#i-download"/></svg><span>Downloads</span></button>
+        <button type="button" data-sec="categories"><svg class="i"><use href="#i-tag"/></svg><span>Categories</span></button>
         <button type="button" data-sec="torrents"><svg class="i"><use href="#i-magnet"/></svg><span>Torrents</span></button>
         <button type="button" data-sec="extension"><svg class="i"><use href="#i-puzzle"/></svg><span>Browser extension</span></button>
         <button type="button" data-sec="about"><svg class="i"><use href="#i-info"/></svg><span>About</span></button>
@@ -399,6 +403,28 @@
             <label>Speed limit, KB/s <input id="s-limit" type="number" min="0" placeholder="0 = none" /></label>
           </div>
           <p class="muted small">The speed limit applies to torrents too.</p>
+        </section>
+
+        <section class="set-sec hidden" data-sec="categories">
+          <h3>Categories</h3>
+          <p class="muted">A file goes into the first category that lists its type, and is saved in that category's folder. A file that matches none is General.</p>
+          <p class="muted small hidden" id="cat-off">Sorting into category folders is switched off in Downloads, so files go to the download folder. Categories still group the list on the left.</p>
+          <div class="cat-list" id="cat-list"></div>
+          <div class="cat-bar">
+            <button type="button" class="btn" id="cat-add"><svg class="i"><use href="#i-plus"/></svg>Add category</button>
+            <button type="button" class="btn ghost" id="cat-reset"><svg class="i"><use href="#i-restart"/></svg>Restore defaults</button>
+          </div>
+          <div class="cat-list cat-fixed">
+            <div class="cat-card fixed">
+              <div class="cat-head"><span class="cat-icon static" aria-hidden="true"><svg class="i"><use href="#i-file"/></svg></span><strong>General</strong><span class="muted small ellipsis">Everything that matches no category</span></div>
+              <label>Folder <input id="s-general-folder" type="text" spellcheck="false" placeholder="Empty = the download folder itself" /></label>
+            </div>
+            <div class="cat-card fixed">
+              <div class="cat-head"><span class="cat-icon static" aria-hidden="true"><svg class="i"><use href="#i-magnet"/></svg></span><strong>Torrents</strong><span class="muted small ellipsis">Magnet links and .torrent files</span></div>
+              <label>Folder <input id="s-torrent-folder" type="text" spellcheck="false" placeholder="Empty = the download folder itself" /></label>
+            </div>
+          </div>
+          <p class="muted small">A folder name makes a folder inside the download folder. A full path such as D:\Videos is used as it is. File types are written without the dot, separated by commas.</p>
         </section>
 
         <section class="set-sec hidden" data-sec="torrents">

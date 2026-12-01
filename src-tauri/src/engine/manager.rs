@@ -9,10 +9,13 @@ use reqwest::Client;
 use tokio_util::sync::CancellationToken;
 
 use super::limiter::Limiter;
-use super::model::{DownloadRecord, DownloadView, ProbeInfo, SegmentView, Settings, Status};
+use super::model::{
+    default_categories, DownloadRecord, DownloadView, ProbeInfo, SegmentView, Settings, Status, CATEGORY_ICONS,
+    GENERAL,
+};
 use super::probe::probe;
 use super::store;
-use super::util::{category_for, now_ms, sanitize_filename, unique_name};
+use super::util::{check_folder, classify, folder_path, normalize_ext, now_ms, sanitize_filename, unique_name};
 use super::worker;
 
 const USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 \
@@ -97,6 +100,10 @@ impl DownloadManager {
             settings.download_dir = default_download_dir.to_string_lossy().to_string();
         }
         clamp_settings(&mut settings);
+        if check_categories(&mut settings).is_err() {
+            settings.categories = default_categories();
+            settings.general_folder.clear();
+        }
 
         let records: Vec<DownloadRecord> = store::load(&records_path).unwrap_or_default();
         let mut jobs = HashMap::new();
@@ -159,7 +166,7 @@ impl DownloadManager {
         headers: &[(String, String)],
     ) -> Result<ProbeInfo, String> {
         let p = probe(&self.client, url, headers).await?;
-        let dir = self.dir_for(&p.category);
+        let (category, dir) = self.resolve(&p.file_name);
         Ok(ProbeInfo {
             url: url.trim().to_string(),
             final_url: p.final_url,
@@ -167,19 +174,21 @@ impl DownloadManager {
             total_size: p.total_size,
             resumable: p.resumable,
             content_type: p.content_type,
-            category: p.category,
+            category,
             suggested_dir: dir.to_string_lossy().to_string(),
         })
     }
 
-    fn dir_for(&self, category: &str) -> PathBuf {
+    /// Category of a file and the folder it is saved in by default.
+    fn resolve(&self, file_name: &str) -> (String, PathBuf) {
         let s = self.settings.lock().unwrap();
+        let (name, folder) = match classify(&s.categories, file_name) {
+            Some(c) => (c.name.clone(), c.folder.clone()),
+            None => (GENERAL.to_string(), s.general_folder.clone()),
+        };
         let base = PathBuf::from(&s.download_dir);
-        if s.categorize && category != "General" {
-            base.join(category)
-        } else {
-            base
-        }
+        let dir = if s.categorize { folder_path(&base, &folder) } else { base };
+        (name, dir)
     }
 
     // ---------- commands ----------
@@ -198,12 +207,12 @@ impl DownloadManager {
             .filter(|n| !n.is_empty())
             .map(|n| sanitize_filename(&n))
             .unwrap_or(p.file_name);
-        let category = category_for(&name).to_string();
+        let (category, default_dir) = self.resolve(&name);
         let dir = save_dir
             .map(|d| d.trim().to_string())
             .filter(|d| !d.is_empty())
             .map(PathBuf::from)
-            .unwrap_or_else(|| self.dir_for(&category));
+            .unwrap_or(default_dir);
 
         let job = {
             let mut jobs = self.jobs.lock().unwrap();
@@ -402,6 +411,7 @@ impl DownloadManager {
         if new.download_dir.trim().is_empty() {
             return Err("Download folder cannot be empty".into());
         }
+        check_categories(&mut new)?;
         for t in [&new.schedule.start_time, &new.schedule.stop_time] {
             if parse_hm(t).is_none() {
                 return Err(format!("Invalid time \"{t}\", use HH:MM"));
@@ -675,6 +685,45 @@ fn clamp_settings(s: &mut Settings) {
     if !["none", "exit", "sleep", "shutdown"].contains(&s.schedule.on_complete.as_str()) {
         s.schedule.on_complete = "none".into();
     }
+}
+
+/// Tidy the category list in place, or say what is wrong with it: names are
+/// trimmed and unique, extensions lower case and used by one category only
+/// (the first one that lists it), folders usable.
+fn check_categories(s: &mut Settings) -> Result<(), String> {
+    check_folder(&s.general_folder)?;
+    check_folder(&s.torrent_folder)?;
+    s.general_folder = s.general_folder.trim().to_string();
+    s.torrent_folder = s.torrent_folder.trim().to_string();
+    let mut seen_names: Vec<String> = vec![GENERAL.to_lowercase(), super::model::TORRENTS.to_lowercase()];
+    let mut seen_exts: std::collections::HashSet<String> = std::collections::HashSet::new();
+    for c in s.categories.iter_mut() {
+        c.name = c.name.trim().to_string();
+        if c.name.is_empty() {
+            return Err("Every category needs a name".into());
+        }
+        if c.name.chars().count() > 40 || c.name.chars().any(char::is_control) {
+            return Err(format!("\"{}\" is not a usable category name", c.name));
+        }
+        let key = c.name.to_lowercase();
+        if seen_names.contains(&key) {
+            return Err(format!("There is more than one category called \"{}\"", c.name));
+        }
+        seen_names.push(key);
+        check_folder(&c.folder)?;
+        c.folder = c.folder.trim().to_string();
+        let mut exts: Vec<String> = Vec::new();
+        for e in c.extensions.iter().filter_map(|e| normalize_ext(e)) {
+            if seen_exts.insert(e.clone()) {
+                exts.push(e);
+            }
+        }
+        c.extensions = exts;
+        if !CATEGORY_ICONS.contains(&c.icon.as_str()) {
+            c.icon = "tag".into();
+        }
+    }
+    Ok(())
 }
 
 fn parse_hm(s: &str) -> Option<(u32, u32)> {

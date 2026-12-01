@@ -1074,6 +1074,46 @@ dialog.settings form {
 .handler { margin-top: var(--sp-5); padding-top: var(--sp-4); border-top: 1px solid var(--line); }
 .handler p { margin: var(--sp-2) 0; }
 
+/* ---------- settings: categories ---------- */
+.cat-list { display: flex; flex-direction: column; gap: var(--sp-3); }
+.cat-list:empty { display: none; }
+.cat-bar { display: flex; flex-wrap: wrap; gap: var(--sp-2); margin: var(--sp-3) 0 var(--sp-5); }
+.cat-fixed { margin-bottom: var(--sp-4); }
+.cat-card {
+  padding: var(--sp-3) var(--sp-4) var(--sp-1);
+  border: 1px solid var(--line); border-radius: var(--r-lg); background: var(--bg);
+  transition: border-color var(--t-fast) var(--ease), opacity var(--t-mid) var(--ease), transform var(--t-mid) var(--ease);
+}
+.cat-card:hover, .cat-card:focus-within { border-color: var(--line-strong); }
+.cat-card.enter { animation: rise var(--t-enter) var(--ease); }
+.cat-card.leaving { opacity: 0; transform: translateX(8px); }
+.cat-head { display: flex; align-items: center; gap: var(--sp-2); margin-bottom: var(--sp-3); }
+.cat-head strong { font-weight: 500; font-size: var(--fs-md); }
+.cat-head .cat-name { flex: 1; min-width: 0; margin: 0; }
+.cat-icon {
+  display: grid; place-items: center; flex-shrink: 0;
+  width: var(--ctl); height: var(--ctl); padding: 0;
+  color: var(--text-2); background: var(--raised);
+  border: 1px solid transparent; border-radius: var(--r-md); cursor: pointer;
+  transition: background-color var(--t-fast) var(--ease), color var(--t-fast) var(--ease), transform var(--t-mid) var(--ease), border-color var(--t-fast) var(--ease);
+}
+.cat-icon.static { cursor: default; }
+button.cat-icon:hover { color: var(--text); border-color: var(--line-strong); transform: translateY(-1px); }
+button.cat-icon:active { transform: scale(0.95); }
+button.cat-icon[aria-expanded="true"] { color: var(--accent-ink); border-color: color-mix(in srgb, var(--accent) 55%, transparent); }
+.cat-icons { display: flex; flex-wrap: wrap; gap: var(--sp-1); margin: calc(-1 * var(--sp-1)) 0 var(--sp-3); animation: rise var(--t-slow) var(--ease); }
+.cat-icons button {
+  display: grid; place-items: center; width: calc(30 * var(--u)); height: calc(30 * var(--u)); padding: 0;
+  color: var(--muted); background: transparent; border: 1px solid var(--line); border-radius: var(--r-md); cursor: pointer;
+  transition: background-color var(--t-fast) var(--ease), color var(--t-fast) var(--ease), transform var(--t-mid) var(--ease);
+}
+.cat-icons button:hover { color: var(--text); background: var(--hover); transform: translateY(-1px); }
+.cat-icons button:active { transform: scale(0.92); }
+.cat-icons button.on { color: var(--accent-ink); background: color-mix(in srgb, var(--accent) 14%, transparent); border-color: color-mix(in srgb, var(--accent) 55%, transparent); }
+.cat-fields { display: grid; grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr); gap: var(--sp-3); }
+.cat-card label { margin-bottom: var(--sp-3); }
+@media (max-width: 760px) { .cat-fields { grid-template-columns: 1fr; gap: 0; } }
+
 /* ---------- scrollbars: thin, rounded, amber on hover ---------- */
 ::-webkit-scrollbar { width: 12px; height: 12px; }
 ::-webkit-scrollbar-track, ::-webkit-scrollbar-corner { background: transparent; }

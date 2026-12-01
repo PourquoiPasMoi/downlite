@@ -71,7 +71,7 @@ pub async fn probe(
         }
     }
     let file_name = sanitize_filename(&name);
-    let category = category_for(&file_name).to_string();
+    let category = category_for(&file_name);
     drop(resp); // do not read the body of a 200 response
 
     Ok(Probe {

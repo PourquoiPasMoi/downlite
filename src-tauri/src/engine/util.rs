@@ -1,4 +1,6 @@
 use percent_encoding::percent_decode_str;
+
+use super::model::{default_categories, Category, GENERAL};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -119,25 +121,67 @@ pub fn extension_for_mime(mime: &str) -> Option<&'static str> {
     })
 }
 
-/// File categories, picked by extension.
-pub fn category_for(file_name: &str) -> &'static str {
+/// The category a file belongs to, by extension: the first one in the list
+/// that has it, or `None` for General.
+pub fn classify<'a>(categories: &'a [Category], file_name: &str) -> Option<&'a Category> {
     let ext = Path::new(file_name)
         .extension()
         .map(|e| e.to_string_lossy().to_ascii_lowercase())
         .unwrap_or_default();
-    match ext.as_str() {
-        "zip" | "rar" | "7z" | "gz" | "tgz" | "tar" | "bz2" | "xz" | "zst" | "arj" | "cab"
-        | "lzh" | "z" | "iso" | "img" => "Compressed",
-        "pdf" | "doc" | "docx" | "xls" | "xlsx" | "ppt" | "pptx" | "txt" | "rtf" | "odt"
-        | "ods" | "odp" | "epub" | "csv" | "md" => "Documents",
-        "mp3" | "wav" | "flac" | "aac" | "ogg" | "m4a" | "wma" | "opus" | "aif" | "aiff"
-        | "mid" | "midi" => "Music",
-        "exe" | "msi" | "msix" | "appx" | "apk" | "dmg" | "pkg" | "deb" | "rpm" | "bat"
-        | "appimage" => "Programs",
-        "mp4" | "mkv" | "avi" | "mov" | "wmv" | "webm" | "flv" | "m4v" | "mpg" | "mpeg"
-        | "3gp" | "ts" | "ogv" => "Video",
-        _ => "General",
+    if ext.is_empty() {
+        return None;
     }
+    categories.iter().find(|c| c.extensions.iter().any(|e| *e == ext))
+}
+
+/// Category name with the built-in rules (what a fresh install uses).
+pub fn category_for(file_name: &str) -> String {
+    classify(&default_categories(), file_name).map(|c| c.name.clone()).unwrap_or_else(|| GENERAL.into())
+}
+
+/// `folder` inside `base`: a name makes a sub-folder, a full path is used as
+/// it is, empty means `base` itself.
+pub fn folder_path(base: &Path, folder: &str) -> PathBuf {
+    let f = folder.trim();
+    if f.is_empty() {
+        base.to_path_buf()
+    } else {
+        base.join(f)
+    }
+}
+
+/// Why a category folder cannot be used, if it cannot.
+pub fn check_folder(folder: &str) -> Result<(), String> {
+    let f = folder.trim();
+    if f.is_empty() {
+        return Ok(());
+    }
+    let p = Path::new(f);
+    if p.is_absolute() || f.starts_with("\\\\") {
+        return Ok(());
+    }
+    // Relative: a plain name or a short path below the download folder.
+    if p.has_root() || f.contains(':') {
+        return Err(format!("\"{f}\" is not a folder name or a full path like D:\\Videos"));
+    }
+    for part in f.split(['\\', '/']) {
+        if part == ".." || part.chars().any(|c| matches!(c, '<' | '>' | '"' | '|' | '?' | '*') || c.is_control()) {
+            return Err(format!("\"{f}\" is not a valid folder name"));
+        }
+    }
+    Ok(())
+}
+
+/// Lower case, without a leading `*.` or dot; `None` when nothing is left.
+pub fn normalize_ext(s: &str) -> Option<String> {
+    let e: String = s
+        .trim()
+        .trim_start_matches(['*', '.'])
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '+'))
+        .collect::<String>()
+        .to_ascii_lowercase();
+    (!e.is_empty()).then_some(e)
 }
 
 pub fn part_path(final_path: &Path) -> PathBuf {

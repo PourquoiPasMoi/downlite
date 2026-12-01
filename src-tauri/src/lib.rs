@@ -380,6 +380,7 @@ pub fn run() {
             commands::open_folder,
             commands::get_settings,
             commands::update_settings,
+            commands::default_categories,
             commands::quit_app,
             commands::window_action,
             commands::app_version,

@@ -28,7 +28,7 @@ const URL_NAME: &percent_encoding::AsciiSet =
 
 pub const PREFIX: &str = "t:";
 const PENDING_PREFIX: &str = "tp:";
-const CATEGORY: &str = "Torrents";
+const CATEGORY: &str = crate::engine::model::TORRENTS;
 
 /// What we remember per torrent on top of librqbit's own state.
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -197,7 +197,7 @@ impl TorrentHub {
     pub fn save_dir(&self) -> PathBuf {
         let s = self.settings();
         let base = PathBuf::from(&s.download_dir);
-        if s.categorize { base.join(CATEGORY) } else { base }
+        if s.categorize { crate::engine::util::folder_path(&base, &s.torrent_folder) } else { base }
     }
 
     async fn session(&self) -> Result<Arc<Session>, String> {

@@ -133,8 +133,30 @@ function setShown(el, on) {
 function setClass(el, v) {
   if (el._c !== v) { el._c = v; el.className = v; }
 }
-const CATEGORY_ICON = { Compressed: "package", Documents: "doc", Music: "music", Programs: "app", Video: "film", General: "file", Torrents: "magnet" };
 const isTorrent = (d) => d.kind === "torrent";
+// Categories come from the settings (editable); these built-in names and
+// icons are only used until the settings have arrived.
+const GENERAL = "General";
+const TORRENTS = "Torrents";
+const DEFAULT_ICONS = { Compressed: "package", Documents: "doc", Music: "music", Programs: "app", Video: "film", [GENERAL]: "file", [TORRENTS]: "magnet" };
+let extMap = new Map();   // file type -> category name
+let catIcons = new Map(); // category name -> icon
+function rebuildCategoryRules() {
+  extMap = new Map();
+  catIcons = new Map([[GENERAL, "file"], [TORRENTS, "magnet"]]);
+  for (const c of state.settings?.categories ?? []) {
+    catIcons.set(c.name, c.icon || "tag");
+    for (const e of c.extensions) if (!extMap.has(e)) extMap.set(e, c.name); // the first category listing a type wins
+  }
+}
+/** The category of a download, from its file type under the current rules. */
+function catOf(d) {
+  if (isTorrent(d)) return TORRENTS;
+  if (!state.settings?.categories) return d.category;
+  const m = /\.([^.\\/]+)$/.exec(d.fileName);
+  return (m && extMap.get(m[1].toLowerCase())) || GENERAL;
+}
+const catIcon = (name) => catIcons.get(name) ?? DEFAULT_ICONS[name] ?? "file";
 const isPending = (d) => d.id.startsWith("tp:");
 // A magnet link, or an address / path of a .torrent file.
 const isTorrentSource = (s) => /^magnet:\?/i.test(s) || /^https?:\/\/[^?#\s]+\.torrent([?#].*)?$/i.test(s);
@@ -207,7 +229,7 @@ function matches(d, f) {
   if (f === "finished") return d.status === "completed";
   if (f === "unfinished") return d.status !== "completed";
   if (f === "active") return isActive(d) || d.status === "queued";
-  if (f.startsWith("cat:")) return d.category === f.slice(4);
+  if (f.startsWith("cat:")) return catOf(d) === f.slice(4);
   return true;
 }
 
@@ -248,7 +270,7 @@ function rowEl(d) {
   el.dataset.id = d.id;
   el.setAttribute("role", "row");
   el.innerHTML = `
-    <div class="c-name"><div class="name"><span class="ftype">${icon(CATEGORY_ICON[d.category] ?? "file")}</span><span></span></div></div>
+    <div class="c-name"><div class="name"><span class="ftype">${icon(catIcon(catOf(d)))}</span><span></span></div></div>
     <div class="c-size num"></div>
     <div class="c-progress"><div class="status">
       <div class="status-line"><span class="dot"></span><span class="txt"></span><span class="pct"></span></div>
@@ -259,6 +281,7 @@ function rowEl(d) {
     <div class="c-date"></div>`;
   const c = el.children;
   el._r = {
+    ftype: el.querySelector(".ftype > svg"),
     name: el.querySelector(".name > span:last-child"), nameCell: c[0], size: c[1], prog: c[2],
     dot: el.querySelector(".dot"), txt: el.querySelector(".txt"), pct: el.querySelector(".pct"),
     bar: el.querySelector(".bar"), fill: el.querySelector(".bar .fill"), ticks: el.querySelector(".ticks"),
@@ -273,6 +296,8 @@ function updateRow(el, d) {
   setClass(el, `item st-${visualState(d)}${d.id === state.selected ? " selected" : ""}${el._enter ? " enter" : ""}`);
   setText(r.name, d.fileName);
   setTitle(r.nameCell, d.fileName);
+  const ic = catIcon(catOf(d));
+  if (r.ftype._ic !== ic) { r.ftype._ic = ic; r.ftype.innerHTML = iconInner(ic); }
   setText(r.size, sizeText(d));
   const p = statusParts(d);
   setShown(r.dot, p.dot);
@@ -317,8 +342,41 @@ const rowEls = new Map(); // id -> row element, reused across renders
 const els = {
   rows: $("#rows"), empty: $("#empty"), emptyTitle: $("#empty-title"), emptyBody: $("#empty-body"),
   emptyKeys: $("#empty-keys"), addEmpty: $("#btn-add-empty"), total: $("#total-speed"),
-  filters: $$("#sidebar [data-filter]").map((a) => ({ a, f: a.dataset.filter, count: a.querySelector(".count") })),
+  filters: [],
 };
+function collectFilters() {
+  els.filters = $$("#sidebar [data-filter]").map((a) => ({
+    a, f: a.dataset.filter, count: a.querySelector(".count"),
+    cat: a.dataset.filter.startsWith("cat:") ? a.dataset.filter.slice(4) : null,
+  }));
+}
+collectFilters();
+
+/** The sidebar's category buttons, from the settings. */
+function buildCategoryNav() {
+  const cats = state.settings?.categories;
+  if (!cats) return;
+  const nav = $("#cat-nav");
+  const list = [...cats.map((c) => ({ name: c.name, icon: c.icon || "tag" })), { name: GENERAL, icon: "file" }, { name: TORRENTS, icon: "magnet" }];
+  nav.replaceChildren(...list.map(({ name, icon: ic }) => {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.dataset.filter = `cat:${name}`;
+    b.title = name;
+    b.innerHTML = `${icon(ic)}<span class="nav-label"></span><span class="count"></span>`;
+    b.querySelector(".nav-label").textContent = name;
+    return b;
+  }));
+  if (state.filter.startsWith("cat:") && !list.some((x) => `cat:${x.name}` === state.filter)) state.filter = "all";
+  for (const b of $$("#sidebar [data-filter]")) b.classList.toggle("active", b.dataset.filter === state.filter);
+  collectFilters();
+}
+/** The category rules changed: the sidebar and the row icons follow. */
+function applyCategories() {
+  rebuildCategoryRules();
+  buildCategoryNav();
+  render();
+}
 let firstRender = true;
 
 function renderNow() {
@@ -376,7 +434,8 @@ function renderNow() {
   for (const d of state.items) {
     total += d.speed || 0;
     if (!searchOk(d)) continue;
-    for (const x of els.filters) if (matches(d, x.f)) counts[x.f]++;
+    const cat = catOf(d);
+    for (const x of els.filters) if (x.cat !== null ? x.cat === cat : matches(d, x.f)) counts[x.f]++;
   }
   for (const x of els.filters) setText(x.count, counts[x.f] ? String(counts[x.f]) : "");
   setHTML(els.total, total ? `${icon("down")}${fmtBytes(total)}/s` : "");
@@ -578,13 +637,14 @@ ctx.addEventListener("click", (e) => {
 document.addEventListener("click", (e) => { if (!ctx.contains(e.target)) ctx.classList.add("hidden"); });
 window.addEventListener("blur", () => ctx.classList.add("hidden"));
 
-$$("#sidebar [data-filter]").forEach((a) =>
-  a.addEventListener("click", () => {
-    $$("#sidebar [data-filter]").forEach((x) => x.classList.remove("active"));
-    a.classList.add("active");
-    state.filter = a.dataset.filter;
-    render();
-  }));
+// one listener for the whole sidebar: the category buttons are rebuilt from the settings
+$("#sidebar").addEventListener("click", (e) => {
+  const a = e.target.closest("[data-filter]");
+  if (!a) return;
+  $$("#sidebar [data-filter]").forEach((x) => x.classList.toggle("active", x === a));
+  state.filter = a.dataset.filter;
+  render();
+});
 
 // column headers: click sorts, click again flips
 $(".list-head").addEventListener("click", (e) => {
@@ -1181,9 +1241,7 @@ $("#sc-save").onclick = async () => {
 
 // ---------- settings ----------
 const dlgSet = $("#dlg-settings");
-$("#btn-settings").onclick = async () => {
-  const s = (state.settings = await guard(api.getSettings()));
-  if (!s) return;
+function fillSettings(s) {
   $("#s-dir").value = s.downloadDir;
   $("#s-cat").checked = s.categorize;
   $("#s-conns").value = s.connections;
@@ -1199,12 +1257,127 @@ $("#btn-settings").onclick = async () => {
   $("#s-ratio").value = s.seedRatio;
   $("#s-magnets").checked = s.handleMagnets;
   renderMagnetState();
-  $("#s-tdir").textContent = s.categorize ? `${s.downloadDir}\\Torrents` : s.downloadDir;
+  fillCategories(s);
+  renderTorrentDir();
   $("#s-error").classList.add("hidden");
+}
+$("#btn-settings").onclick = async () => {
+  const s = (state.settings = await guard(api.getSettings()));
+  if (!s) return;
+  fillSettings(s);
   showSection(openSection);
   openSection = "general";
   dlgSet.showModal();
 };
+// ---------- settings: categories ----------
+const CAT_ICONS = ["tag", "package", "doc", "music", "app", "film", "file", "folder"];
+const catList = $("#cat-list");
+const parseExts = (text) => [...new Set(text.split(/[\s,;]+/).map((x) => x.trim().replace(/^[*.]+/, "").toLowerCase()).filter(Boolean))];
+
+function catCard(c, fresh = false) {
+  const el = document.createElement("div");
+  el.className = `cat-card${fresh ? " enter" : ""}`;
+  el.dataset.icon = c.icon || "tag";
+  el.innerHTML = `
+    <div class="cat-head">
+      <button type="button" class="cat-icon" title="Change the icon" aria-label="Change the icon" aria-expanded="false">${icon(el.dataset.icon)}</button>
+      <input class="cat-name" type="text" maxlength="40" spellcheck="false" placeholder="Category name" aria-label="Category name" />
+      <button type="button" class="btn ghost icon-only cat-del" title="Delete this category" aria-label="Delete this category">${icon("trash")}</button>
+    </div>
+    <div class="cat-icons hidden">${CAT_ICONS.map((n) => `<button type="button" data-icon="${n}" title="${n}" aria-label="${n}">${icon(n)}</button>`).join("")}</div>
+    <div class="cat-fields">
+      <label>File types <input class="cat-ext" type="text" spellcheck="false" placeholder="zip, rar, 7z" /></label>
+      <label>Folder <input class="cat-folder" type="text" spellcheck="false" placeholder="Name or full path" /></label>
+    </div>`;
+  el.querySelector(".cat-name").value = c.name;
+  el.querySelector(".cat-ext").value = c.extensions.join(", ");
+  el.querySelector(".cat-folder").value = c.folder;
+  // a new category's folder follows its name until the folder is typed
+  if (fresh || c.folder === c.name) el.dataset.autoFolder = "1";
+  markIcon(el);
+  return el;
+}
+function markIcon(card) {
+  for (const b of card.querySelectorAll(".cat-icons button")) b.classList.toggle("on", b.dataset.icon === card.dataset.icon);
+}
+function fillCategories(s) {
+  catList.replaceChildren(...s.categories.map((c) => catCard(c)));
+  $("#s-general-folder").value = s.generalFolder;
+  $("#s-torrent-folder").value = s.torrentFolder;
+  $("#cat-off").classList.toggle("hidden", s.categorize);
+}
+function collectCategories() {
+  const out = [];
+  for (const card of catList.children) {
+    const c = {
+      name: card.querySelector(".cat-name").value.trim(),
+      extensions: parseExts(card.querySelector(".cat-ext").value),
+      folder: card.querySelector(".cat-folder").value.trim(),
+      icon: card.dataset.icon,
+    };
+    if (!c.name && !c.extensions.length && !c.folder) continue; // an empty card that was never filled in
+    out.push(c);
+  }
+  return out;
+}
+catList.addEventListener("click", (e) => {
+  const card = e.target.closest(".cat-card");
+  if (!card) return;
+  const pick = e.target.closest(".cat-icons button");
+  if (pick) {
+    card.dataset.icon = pick.dataset.icon;
+    card.querySelector(".cat-icon > svg").innerHTML = iconInner(pick.dataset.icon);
+    markIcon(card);
+    return;
+  }
+  if (e.target.closest(".cat-icon")) {
+    const panel = card.querySelector(".cat-icons");
+    const open = panel.classList.toggle("hidden") === false;
+    card.querySelector(".cat-icon").setAttribute("aria-expanded", String(open));
+    return;
+  }
+  if (e.target.closest(".cat-del")) {
+    card.classList.add("leaving");
+    setTimeout(() => card.remove(), 160);
+  }
+});
+catList.addEventListener("input", (e) => {
+  const card = e.target.closest(".cat-card");
+  if (!card) return;
+  if (e.target.matches(".cat-name") && card.dataset.autoFolder) card.querySelector(".cat-folder").value = e.target.value;
+  else if (e.target.matches(".cat-folder")) delete card.dataset.autoFolder;
+});
+// a file type belongs to one category: typing one that another category has moves it here
+catList.addEventListener("change", (e) => {
+  if (!e.target.matches(".cat-ext")) return;
+  const mine = parseExts(e.target.value);
+  e.target.value = mine.join(", ");
+  const moved = [];
+  for (const other of catList.querySelectorAll(".cat-ext")) {
+    if (other === e.target) continue;
+    const keep = parseExts(other.value).filter((x) => !mine.includes(x));
+    if (keep.length !== parseExts(other.value).length) {
+      const name = other.closest(".cat-card").querySelector(".cat-name").value.trim() || "another category";
+      moved.push(...parseExts(other.value).filter((x) => mine.includes(x)).map((x) => `.${x} from ${name}`));
+      other.value = keep.join(", ");
+    }
+  }
+  if (moved.length) toast(`Moved ${moved.join(", ")}`);
+});
+$("#cat-add").onclick = () => {
+  const card = catCard({ name: "", extensions: [], folder: "", icon: "tag" }, true);
+  catList.append(card);
+  card.scrollIntoView({ block: "nearest", behavior: "smooth" });
+  card.querySelector(".cat-name").focus();
+};
+$("#cat-reset").onclick = async () => {
+  const defs = await guard(invoke("default_categories"));
+  if (!defs) return;
+  fillCategories({ categories: defs, generalFolder: "", torrentFolder: "Torrents", categorize: $("#s-cat").checked });
+  renderTorrentDir();
+  toast("Default categories restored. Press Save to keep them");
+};
+
 let openSection = "general";
 function showSection(name) {
   $$("#set-nav [data-sec]").forEach((a) => a.classList.toggle("active", a.dataset.sec === name));
@@ -1212,6 +1385,15 @@ function showSection(name) {
   if (name === "extension") Ext.show();
 }
 $$("#set-nav [data-sec]").forEach((a) => (a.onclick = () => showSection(a.dataset.sec)));
+const isFullPath = (p) => /^[a-z]:[\\/]/i.test(p) || /^\\\\/.test(p);
+function renderTorrentDir() {
+  const dir = $("#s-dir").value.trim();
+  const folder = $("#s-torrent-folder").value.trim();
+  $("#s-tdir").textContent = !$("#s-cat").checked || !folder ? dir : isFullPath(folder) ? folder : `${dir}\\${folder}`;
+}
+$("#s-dir").addEventListener("input", renderTorrentDir);
+$("#s-cat").addEventListener("change", () => { renderTorrentDir(); $("#cat-off").classList.toggle("hidden", $("#s-cat").checked); });
+$("#s-torrent-folder").addEventListener("input", renderTorrentDir);
 async function renderMagnetState() {
   const st = await guard(api.magnetStatus());
   if (!st) return;
@@ -1246,7 +1428,11 @@ $("#s-save").onclick = async () => {
       uploadLimitKbps: Math.max(0, Math.floor(Number($("#s-uplimit").value) || 0)),
       seedRatio: Math.max(0, Number($("#s-ratio").value) || 0),
       handleMagnets: $("#s-magnets").checked,
+      categories: collectCategories(),
+      generalFolder: $("#s-general-folder").value.trim(),
+      torrentFolder: $("#s-torrent-folder").value.trim(),
     });
+    applyCategories();
     dlgSet.close();
     toast("Settings saved");
   } catch (e) {
@@ -1381,6 +1567,7 @@ listen("external:add", (e) => {
 (async () => {
   state.settings = await guard(api.getSettings());
   renderScheduleBadge();
+  applyCategories();
   await refresh();
   // magnet links / .torrent files the app was launched with
   const sources = (await guard(api.startupSources())) || [];
