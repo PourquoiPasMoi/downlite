@@ -2,8 +2,11 @@
 // Downloads started in the browser are handed to the app over
 // http://127.0.0.1:47321. If the app is not running, the browser keeps them.
 
+importScripts("detect.js");
+const D = self.DownLiteDetect;
+
 const APP = "http://127.0.0.1:47321";
-const DEFAULTS = { enabled: true, minSizeKb: 0, skipExt: "" };
+const DEFAULTS = { enabled: true, minSizeKb: 0, skipExt: "", detectMedia: true };
 
 async function settings() {
   return { ...DEFAULTS, ...(await chrome.storage.local.get(DEFAULTS)) };
@@ -18,13 +21,15 @@ async function cookieHeader(url) {
   }
 }
 
-async function sendToApp({ url, referrer, fileName }) {
+async function sendToApp({ url, referrer, fileName, kind, title }) {
   const body = {
     url,
     referrer: referrer || undefined,
     cookies: (await cookieHeader(url)) || undefined,
     userAgent: navigator.userAgent,
     fileName: fileName || undefined,
+    kind: kind || undefined,
+    title: title || undefined,
   };
   try {
     const res = await fetch(`${APP}/add`, {
@@ -113,4 +118,146 @@ chrome.downloads.onCreated.addListener(async (item) => {
     chrome.action.setBadgeText({ text: "off" });
     chrome.action.setBadgeBackgroundColor({ color: "#dc2626" });
   }
+});
+
+// ---------------------------------------------------------------------------
+// Video and stream detection.
+//
+// The browser tells us about each response (webRequest, observation only: we
+// never block or change a request). Media found on a page is kept per tab in
+// session storage, because this worker sleeps and wakes. The icon shows how
+// many there are; the popup lists them with a button each.
+
+const tabKey = (tabId) => `media:${tabId}`;
+const FRESH_MS = 2500; // things found this recently survive the tab's own "loading" event
+
+let queue = Promise.resolve();
+function serial(fn) {
+  const run = queue.then(fn, fn);
+  queue = run.catch(() => {});
+  return run;
+}
+
+async function readList(tabId) {
+  try {
+    const o = await chrome.storage.session.get(tabKey(tabId));
+    return o[tabKey(tabId)] || [];
+  } catch {
+    return [];
+  }
+}
+async function writeList(tabId, list) {
+  try {
+    if (list.length) await chrome.storage.session.set({ [tabKey(tabId)]: list });
+    else await chrome.storage.session.remove(tabKey(tabId));
+  } catch { /* storage unavailable: the badge still works for this run */ }
+  const n = D.visible(list).length;
+  try {
+    await chrome.action.setBadgeText({ tabId, text: n ? String(n) : "" });
+    if (n) {
+      await chrome.action.setBadgeBackgroundColor({ tabId, color: "#e5a13a" });
+      if (chrome.action.setBadgeTextColor) await chrome.action.setBadgeTextColor({ tabId, color: "#1c1205" });
+    }
+  } catch { /* the tab is gone */ }
+}
+
+/** The playlist's own words: master or not, live, protected, quality, length. */
+async function look(item) {
+  try {
+    const res = await fetch(item.url, { credentials: "include", signal: AbortSignal.timeout(6000) });
+    if (!res.ok) return {};
+    const text = (await res.text()).slice(0, 2 * 1024 * 1024);
+    return D.inspect(text, item.kind, res.url || item.url);
+  } catch {
+    return {};
+  }
+}
+
+function onResponse(d) {
+  if (d.tabId < 0) return;
+  if (d.initiator && d.initiator === location.origin) return; // our own request
+  const h = (name) => (d.responseHeaders || []).find((x) => x.name.toLowerCase() === name)?.value;
+  const found = D.classify({
+    url: d.url,
+    type: d.type,
+    status: d.statusCode,
+    contentType: h("content-type"),
+    contentLength: h("content-length"),
+    contentRange: h("content-range"),
+  });
+  if (!found) return;
+  serial(async () => {
+    if (!(await settings()).detectMedia) return;
+    let list = await readList(d.tabId);
+    const known = list.find((x) => x.key === D.keyOf(d.url));
+    const item = {
+      id: known?.id || `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 7)}`,
+      url: d.url,
+      kind: found.kind,
+      ext: found.ext,
+      mime: found.mime,
+      size: found.size,
+      at: Date.now(),
+      pageUrl: d.documentUrl || d.initiator || "",
+    };
+    list = D.addItem(list, item);
+    await writeList(d.tabId, list);
+    // playlists: find out what they are (once)
+    if ((found.kind === "hls" || found.kind === "dash") && !known?.inspected) {
+      const info = await look(item);
+      list = await readList(d.tabId);
+      const now = list.find((x) => x.key === D.keyOf(d.url));
+      if (now) {
+        Object.assign(now, info, { inspected: true });
+        await writeList(d.tabId, list);
+      }
+    }
+  });
+}
+
+chrome.webRequest.onHeadersReceived.addListener(
+  onResponse,
+  { urls: ["http://*/*", "https://*/*"], types: ["main_frame", "sub_frame", "xmlhttprequest", "media", "other", "object"] },
+  ["responseHeaders"]
+);
+
+// A new page in a tab (its address changes) starts a new list; a closed tab
+// drops it. A tab that only toggles between loading and loaded keeps its list.
+chrome.tabs.onUpdated.addListener((tabId, change) => {
+  if (change.status !== "loading" || !change.url) return;
+  serial(async () => {
+    const list = (await readList(tabId)).filter((x) => Date.now() - x.at < FRESH_MS);
+    await writeList(tabId, list);
+  });
+});
+chrome.tabs.onRemoved.addListener((tabId) => {
+  serial(() => chrome.storage.session.remove(tabKey(tabId)).catch(() => {}));
+});
+
+chrome.runtime.onMessage.addListener((msg, _sender, reply) => {
+  if (msg?.type === "list") {
+    serial(() => readList(msg.tabId)).then((list) => reply({ items: D.visible(list) }));
+    return true;
+  }
+  if (msg?.type === "send") {
+    (async () => {
+      const list = await readList(msg.tabId);
+      const item = list.find((x) => x.id === msg.id);
+      if (!item) return reply({ ok: false, error: "This video is no longer on the page" });
+      if (D.blocked(item)) return reply({ ok: false, error: D.blocked(item) });
+      let tab = null;
+      try { tab = await chrome.tabs.get(msg.tabId); } catch { /* closed */ }
+      const title = msg.title || tab?.title || "";
+      const ok = await sendToApp({
+        url: item.url,
+        referrer: item.pageUrl || tab?.url,
+        fileName: item.kind === "media" ? D.fileNameFor(item, title) : undefined,
+        kind: item.kind,
+        title,
+      });
+      reply({ ok, error: ok ? "" : "DownLite is not running" });
+    })();
+    return true;
+  }
+  return false;
 });

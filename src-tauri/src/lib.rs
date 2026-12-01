@@ -27,7 +27,7 @@ use torrent::TorrentHub;
 
 const TRAY_ID: &str = "main";
 /// The identifier of the released app; any other one is a test build.
-const REAL_IDENTIFIER: &str = "com.downlite.app";
+pub(crate) const REAL_IDENTIFIER: &str = "com.downlite.app";
 
 /// Magnet links / .torrent files passed on the command line at launch; the
 /// window asks for them once it is ready.
@@ -369,6 +369,8 @@ pub fn run() {
                     cookies: None,
                     user_agent: None,
                     file_name: None,
+                    kind: None,
+                    title: None,
                 });
             }
         }))

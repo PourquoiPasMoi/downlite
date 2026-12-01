@@ -26,6 +26,12 @@ pub struct ExternalDownload {
     pub user_agent: Option<String>,
     #[serde(default)]
     pub file_name: Option<String>,
+    /// What the extension found: "hls" or "dash" for a stream manifest, "media" for a plain video or audio file.
+    #[serde(default)]
+    pub kind: Option<String>,
+    /// The title of the page the video is on, for the file name.
+    #[serde(default)]
+    pub title: Option<String>,
 }
 
 impl ExternalDownload {
@@ -39,16 +45,40 @@ impl ExternalDownload {
         push("Cookie", &self.cookies);
         push("Referer", &self.referrer);
         push("User-Agent", &self.user_agent);
+        // Stream servers often check where the request comes from, and a player
+        // sends Origin as well as Referer.
+        if matches!(self.kind.as_deref(), Some("hls") | Some("dash")) {
+            let origin = self
+                .referrer
+                .as_deref()
+                .and_then(|r| reqwest::Url::parse(r).ok())
+                .map(|u| u.origin().ascii_serialization())
+                .filter(|o| o.starts_with("http"));
+            push("Origin", &origin);
+        }
         h
     }
 }
 
+/// The port to listen on. A test build (any identifier but the released
+/// app's) may choose another one with DOWNLITE_BRIDGE_PORT, so it never
+/// competes with a copy of the app that is in use; the released app ignores it.
+fn port(app: &AppHandle) -> u16 {
+    if app.config().identifier != crate::REAL_IDENTIFIER {
+        if let Some(p) = std::env::var("DOWNLITE_BRIDGE_PORT").ok().and_then(|v| v.trim().parse::<u16>().ok()).filter(|p| *p > 1024) {
+            return p;
+        }
+    }
+    PORT
+}
+
 pub fn start(app: AppHandle) {
+    let port = port(&app);
     tauri::async_runtime::spawn(async move {
-        let listener = match TcpListener::bind(("127.0.0.1", PORT)).await {
+        let listener = match TcpListener::bind(("127.0.0.1", port)).await {
             Ok(l) => l,
             Err(e) => {
-                eprintln!("browser bridge: cannot listen on port {PORT}: {e}");
+                eprintln!("browser bridge: cannot listen on port {port}: {e}");
                 return;
             }
         };

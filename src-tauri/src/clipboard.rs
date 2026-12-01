@@ -48,6 +48,8 @@ pub fn start(app: AppHandle) {
                             cookies: None,
                             user_agent: None,
                             file_name: None,
+                            kind: None,
+                            title: None,
                         },
                     );
                 }
@@ -70,6 +72,11 @@ fn download_link(text: &str, categories: &[Category]) -> Option<String> {
         return None;
     }
     let name = filename_from_url(&url)?;
+    let lower = name.to_ascii_lowercase();
+    // a stream playlist: the Add dialog then offers its qualities
+    if lower.ends_with(".m3u8") || lower.ends_with(".mpd") {
+        return Some(text.to_string());
+    }
     classify(categories, &name).map(|_| text.to_string())
 }
 
@@ -102,6 +109,8 @@ mod tests {
         assert!(download_link("https://cdimage.kali.org/x/kali.iso").is_some());
         assert!(download_link("https://example.com/setup.exe?token=1").is_some());
         assert!(download_link("https://example.com/page.html").is_none());
+        assert!(download_link("https://cdn.example.com/v/master.m3u8?sig=1").is_some());
+        assert!(download_link("https://cdn.example.com/v/manifest.mpd").is_some());
         assert!(download_link("https://example.com/").is_none());
         assert!(download_link("see https://example.com/a.zip").is_none());
         assert!(download_link("ftp://example.com/a.zip").is_none());
