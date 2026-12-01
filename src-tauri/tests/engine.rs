@@ -343,13 +343,25 @@ async fn finish_action_fires_once_when_everything_is_done() {
     tokio::time::sleep(Duration::from_millis(3500)).await;
     assert_eq!(spy.done_actions.lock().unwrap().len(), 1);
 
+    // Armed while idle, then a download so quick that the once-a-second check
+    // never catches it running: it still counts.
+    mgr.set_finish_action("sleep").unwrap();
+    let quick = mgr.add(serve(data.clone(), true, 0).await, Some("quick.bin".into()), None, true, vec![]).await.unwrap();
+    wait_for(&mgr, &quick.id, 30, |d| d.status == Status::Completed).await;
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while spy.done_actions.lock().unwrap().len() < 2 {
+        assert!(Instant::now() < deadline, "a very quick download was not counted");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(spy.done_actions.lock().unwrap().as_slice(), ["exit".to_string(), "sleep".to_string()]);
+
     // Armed again, then switched off: nothing fires.
     mgr.set_finish_action("shutdown").unwrap();
     mgr.set_finish_action("none").unwrap();
     let again = mgr.add(serve(data.clone(), true, 0).await, Some("again.bin".into()), None, true, vec![]).await.unwrap();
     wait_for(&mgr, &again.id, 30, |d| d.status == Status::Completed).await;
     tokio::time::sleep(Duration::from_millis(3500)).await;
-    assert_eq!(spy.done_actions.lock().unwrap().len(), 1);
+    assert_eq!(spy.done_actions.lock().unwrap().len(), 2);
 }
 
 // ------------------------------------------------------------------ flaky server

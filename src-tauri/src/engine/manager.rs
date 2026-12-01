@@ -1019,6 +1019,10 @@ impl DownloadManager {
             }
             picked
         };
+        if !to_start.is_empty() {
+            // something started, even if it ends before the next check sees it
+            self.finish.lock().unwrap().seen_busy = true;
+        }
         for job in to_start {
             let mgr = self.clone();
             tauri::async_runtime::spawn(async move { mgr.run(job).await });

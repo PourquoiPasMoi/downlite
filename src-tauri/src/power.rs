@@ -72,7 +72,10 @@ fn exec(app: &AppHandle, program: &str, args: &[&str]) {
 }
 
 fn announce(app: &AppHandle) {
-    let _ = app.emit("power:changed", pending());
+    // A hidden window cannot show the banner; it asks again when it comes back.
+    if crate::ui_visible(app) {
+        let _ = app.emit("power:changed", pending());
+    }
 }
 
 /// Carry out `action` ("exit", "sleep" or "shutdown"; anything else does nothing).
