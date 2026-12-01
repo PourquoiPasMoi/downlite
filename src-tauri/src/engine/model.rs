@@ -85,11 +85,62 @@ pub struct DownloadRecord {
     /// login itself is never stored here, see `creds`.
     #[serde(default)]
     pub auth_host: Option<String>,
+    /// Set for a stream (HLS, DASH) or a page handled by yt-dlp: the download
+    /// is made of parts or run by another program instead of range requests.
+    #[serde(default)]
+    pub stream: Option<StreamTask>,
+}
+
+/// What makes a download a stream rather than one file.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct StreamTask {
+    /// hls | dash | ytdlp
+    pub kind: String,
+    /// hls: the media playlist; dash: the representation id; ytdlp: the format id
+    pub source: String,
+    /// video | audio
+    pub role: String,
+    /// Parts the stream had when it was added; a different count later means
+    /// the stream changed and the saved parts are no use.
+    pub parts: u32,
+    /// Hex bit map of the parts that are on disk (bit i = part i, lowest bit first).
+    pub done: String,
+    pub duration: f64,
+    /// Bits per second the stream announced, to estimate its size at the start.
+    pub bandwidth: u64,
+    /// A sentence for the details panel ("The sound is saved as a second file...").
+    pub note: Option<String>,
+}
+
+impl StreamTask {
+    pub fn is_done(&self, i: usize) -> bool {
+        self.done.as_bytes().get(i / 4).and_then(|c| (*c as char).to_digit(16)).is_some_and(|d| d & (1 << (i % 4)) != 0)
+    }
+    pub fn set_done(&mut self, i: usize, on: bool) {
+        let mut v: Vec<u8> = self.done.bytes().collect();
+        if v.len() <= i / 4 {
+            if !on {
+                return;
+            }
+            v.resize(i / 4 + 1, b'0');
+        }
+        let d = (v[i / 4] as char).to_digit(16).unwrap_or(0);
+        let d = if on { d | (1 << (i % 4)) } else { d & !(1 << (i % 4)) };
+        v[i / 4] = std::char::from_digit(d, 16).unwrap_or('0') as u8;
+        self.done = String::from_utf8(v).unwrap_or_default();
+    }
 }
 
 impl DownloadRecord {
     pub fn final_path(&self) -> PathBuf {
         PathBuf::from(&self.save_dir).join(&self.file_name)
+    }
+    /// Where the parts of a stream wait until they are joined.
+    pub fn parts_dir(&self) -> PathBuf {
+        let mut s = self.final_path().into_os_string();
+        s.push(".parts");
+        PathBuf::from(s)
     }
     pub fn part_path(&self) -> PathBuf {
         part_path(&self.final_path())
@@ -136,6 +187,12 @@ pub struct DownloadView {
     /// The expected checksum is being computed right now.
     pub hash_checking: bool,
     pub speed_limit_kbps: u64,
+    /// hls | dash | ytdlp for a stream, else None.
+    pub stream: Option<String>,
+    /// video | audio, for a stream.
+    pub role: Option<String>,
+    /// A plain sentence about this download for the details panel.
+    pub note: Option<String>,
 }
 
 /// Name of the category for files that match no other one.
@@ -244,6 +301,7 @@ pub struct Settings {
     pub bandwidth: Bandwidth,
     pub proxy: ProxySettings,
 }
+
 
 pub const PROXY_MODES: [&str; 3] = ["none", "system", "manual"];
 pub const PROXY_KINDS: [&str; 3] = ["http", "https", "socks5"];
@@ -421,6 +479,9 @@ pub struct ProbeInfo {
     pub content_type: Option<String>,
     pub category: String,
     pub suggested_dir: String,
+    /// hls | dash when the address is a stream manifest, which the Add dialog
+    /// then lists the qualities of.
+    pub stream: Option<String>,
 }
 
 #[cfg(test)]

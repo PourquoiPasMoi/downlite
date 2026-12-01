@@ -47,8 +47,11 @@ pub(crate) struct RunError {
 }
 
 impl RunError {
-    fn permanent(msg: impl Into<String>) -> Self {
+    pub(crate) fn permanent(msg: impl Into<String>) -> Self {
         Self { msg: msg.into(), transient: false }
+    }
+    pub(crate) fn transient(msg: impl Into<String>) -> Self {
+        Self { msg: msg.into(), transient: true }
     }
 }
 
@@ -85,6 +88,11 @@ pub(crate) async fn execute(
     token: &CancellationToken,
     connections: usize,
 ) -> Result<(), RunError> {
+    let kind = job.rec.lock().unwrap().stream.as_ref().map(|s| s.kind.clone());
+    match kind.as_deref() {
+        Some("hls") | Some("dash") => return super::segments::execute(mgr, job, token, connections).await,
+        _ => {}
+    }
     let (url, headers, part, save_dir, total, resumable, auth_host) = {
         let r = job.rec.lock().unwrap();
         (r.url.clone(), r.headers.clone(), r.part_path(), r.save_dir.clone(), r.total_size, r.resumable, r.auth_host.clone())
@@ -481,7 +489,12 @@ async fn flush(
 // ----------------------------------------------------------------- finalize
 
 fn finalize(ctx: &Ctx) -> Result<(), String> {
-    let mut r = ctx.job.rec.lock().unwrap();
+    finalize_file(&ctx.mgr, &ctx.job, &ctx.part)
+}
+
+/// Move the finished `.part` file to its real name and mark the download complete.
+pub(crate) fn finalize_file(mgr: &DownloadManager, job: &Job, part: &std::path::Path) -> Result<(), String> {
+    let mut r = job.rec.lock().unwrap();
     let dir = PathBuf::from(&r.save_dir);
     let mut name = r.file_name.clone();
     let mut target = dir.join(&name);
@@ -497,7 +510,7 @@ fn finalize(ctx: &Ctx) -> Result<(), String> {
             n += 1;
         }
     }
-    std::fs::rename(&ctx.part, &target).map_err(|e| format!("Cannot finish file: {e}"))?;
+    std::fs::rename(part, &target).map_err(|e| format!("Cannot finish file: {e}"))?;
     r.file_name = name;
     if r.total_size.is_none() {
         r.total_size = Some(r.downloaded());
@@ -506,7 +519,7 @@ fn finalize(ctx: &Ctx) -> Result<(), String> {
     r.error = None;
     r.completed_at = Some(now_ms());
     drop(r);
-    ctx.mgr.changed();
+    mgr.changed();
     Ok(())
 }
 

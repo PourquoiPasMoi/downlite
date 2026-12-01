@@ -972,6 +972,9 @@ input[type=checkbox] { width: 16px; height: 16px; margin: 0; accent-color: var(-
   animation: rise var(--t-mid) var(--ease);
 }
 #add-info.torrent label { display: none; }
+/* a stream or a yt-dlp page has no checksum to expect */
+#add-info.stream #add-hash-row, #add-info.ytdlp #add-hash-row { display: none; }
+#add-stream .muted, #add-yt .muted { margin: var(--sp-1) 0 var(--sp-2); }
 .add-tools { display: flex; flex-wrap: wrap; gap: var(--sp-1); margin: calc(-1 * var(--sp-1)) 0 var(--sp-3); }
 .add-tools .small-btn { padding: 0 var(--sp-2); }
 #dlg-add { width: min(calc(680 * var(--u)), calc(100vw - 32px)); }

@@ -24,6 +24,9 @@ use super::util::{
 };
 use super::worker::{self, RunError};
 
+mod streams;
+pub use streams::{ChoiceInfo, StreamInfo, StreamRequest};
+
 const USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 \
 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 
@@ -121,6 +124,10 @@ pub(crate) struct Job {
     wake: tokio::sync::Notify,
     /// This download's own limit, on top of the global one.
     pub limiter: Limiter,
+    /// A stream or helper program counts its bytes itself: the speed is read
+    /// from these instead of from the segments (which hold estimates).
+    live: AtomicBool,
+    live_bytes: std::sync::atomic::AtomicU64,
 }
 
 struct SpeedMeter {
@@ -141,7 +148,15 @@ impl Job {
             hash_checking: AtomicBool::new(false),
             wake: tokio::sync::Notify::new(),
             limiter: Limiter::new(limit * 1024),
+            live: AtomicBool::new(false),
+            live_bytes: std::sync::atomic::AtomicU64::new(0),
         })
+    }
+    pub(crate) fn live_on(&self, on: bool) {
+        self.live.store(on, Ordering::Relaxed);
+    }
+    pub(crate) fn set_live_bytes(&self, n: u64) {
+        self.live_bytes.store(n, Ordering::Relaxed);
     }
 }
 
@@ -295,11 +310,14 @@ impl DownloadManager {
         let (mut added, mut skipped) = (0, 0);
         {
             let mut jobs = self.jobs.lock().unwrap();
+            let key_of = |r: &DownloadRecord| {
+                format!("{}|{}", r.url.trim(), r.stream.as_ref().map(|s| s.source.as_str()).unwrap_or(""))
+            };
             let mut known: std::collections::HashSet<String> =
-                jobs.values().map(|j| j.rec.lock().unwrap().url.trim().to_string()).collect();
+                jobs.values().map(|j| key_of(&j.rec.lock().unwrap())).collect();
             for mut r in records {
                 r.url = r.url.trim().to_string();
-                if r.url.is_empty() || r.file_name.trim().is_empty() || jobs.contains_key(&r.id) || !known.insert(r.url.clone()) {
+                if r.url.is_empty() || r.file_name.trim().is_empty() || jobs.contains_key(&r.id) || !known.insert(key_of(&r)) {
                     skipped += 1;
                     continue;
                 }
@@ -312,6 +330,9 @@ impl DownloadManager {
                     r.error = None;
                     r.completed_at = None;
                     r.hash_ok = None;
+                    if let Some(t) = r.stream.as_mut() {
+                        t.done.clear(); // the parts are not part of a backup
+                    }
                 }
                 jobs.insert(r.id.clone(), Job::new(r));
                 added += 1;
@@ -404,6 +425,7 @@ impl DownloadManager {
     ) -> Result<ProbeInfo, String> {
         let (p, _) = self.probe_login(url, headers, login).await?;
         let (category, dir) = self.resolve(&p.file_name);
+        let stream = stream_kind(p.content_type.as_deref(), &p.file_name, &p.final_url);
         Ok(ProbeInfo {
             url: url.trim().to_string(),
             final_url: p.final_url,
@@ -413,6 +435,7 @@ impl DownloadManager {
             content_type: p.content_type,
             category,
             suggested_dir: dir.to_string_lossy().to_string(),
+            stream,
         })
     }
 
@@ -505,6 +528,7 @@ impl DownloadManager {
                 resume: false,
                 speed_limit_kbps: 0,
                 auth_host,
+                stream: None,
             };
             let job = Job::new(rec.clone());
             jobs.insert(rec.id.clone(), job.clone());
@@ -607,11 +631,12 @@ impl DownloadManager {
                 }
                 tokio::time::sleep(Duration::from_millis(100)).await;
             }
-            let (part, fin, completed) = {
+            let (part, fin, completed, parts) = {
                 let r = job.rec.lock().unwrap();
-                (r.part_path(), r.final_path(), r.status == Status::Completed)
+                (r.part_path(), r.final_path(), r.status == Status::Completed, r.parts_dir())
             };
             let _ = std::fs::remove_file(part);
+            let _ = std::fs::remove_dir_all(parts);
             if delete_file && completed {
                 let _ = std::fs::remove_file(fin);
             }
@@ -628,6 +653,11 @@ impl DownloadManager {
                 return Err("Stop the download first".into());
             }
             let _ = std::fs::remove_file(r.part_path());
+            let _ = std::fs::remove_dir_all(r.parts_dir());
+            if let Some(t) = r.stream.as_mut() {
+                t.done.clear();
+                t.parts = 0;
+            }
             if r.status == Status::Completed {
                 // Keep the finished file; the new copy gets its own name.
                 let dir = PathBuf::from(&r.save_dir);
@@ -1284,7 +1314,8 @@ impl DownloadManager {
         for job in self.all_jobs() {
             let (bytes, active) = {
                 let r = job.rec.lock().unwrap();
-                (r.downloaded(), r.status.is_active())
+                let bytes = if job.live.load(Ordering::Relaxed) { job.live_bytes.load(Ordering::Relaxed) } else { r.downloaded() };
+                (bytes, r.status.is_active())
             };
             let mut sp = job.speed.lock().unwrap();
             let dt = now.duration_since(sp.last_at).as_secs_f64();
@@ -1352,6 +1383,9 @@ fn view_of(job: &Job) -> DownloadView {
         hash_ok: r.hash_ok,
         hash_checking: job.hash_checking.load(Ordering::Relaxed),
         speed_limit_kbps: r.speed_limit_kbps,
+        stream: r.stream.as_ref().map(|s| s.kind.clone()),
+        role: r.stream.as_ref().filter(|s| !s.role.is_empty()).map(|s| s.role.clone()),
+        note: r.stream.as_ref().and_then(|s| s.note.clone()),
     }
 }
 
@@ -1439,6 +1473,20 @@ fn parse_hm(s: &str) -> Option<(u32, u32)> {
 /// "2:5" -> "02:05"
 fn normalize_hm(s: &str) -> Option<String> {
     parse_hm(s).map(|(h, m)| format!("{h:02}:{m:02}"))
+}
+
+/// hls | dash when the content type or the name says the address is a stream manifest.
+fn stream_kind(content_type: Option<&str>, file_name: &str, url: &str) -> Option<String> {
+    let ct = content_type.unwrap_or("").to_ascii_lowercase();
+    let path = reqwest::Url::parse(url).map(|u| u.path().to_ascii_lowercase()).unwrap_or_default();
+    let name = file_name.to_ascii_lowercase();
+    if ct.contains("mpegurl") || name.ends_with(".m3u8") || path.ends_with(".m3u8") {
+        Some("hls".into())
+    } else if ct.contains("dash+xml") || name.ends_with(".mpd") || path.ends_with(".mpd") {
+        Some("dash".into())
+    } else {
+        None
+    }
 }
 
 fn same_dir(a: &Path, b: &Path) -> bool {

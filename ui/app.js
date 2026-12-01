@@ -5,6 +5,8 @@ const { listen } = window.__TAURI__.event;
 
 const api = {
   probe: (url, headers, login) => invoke("probe_url", { url, headers, login }),
+  inspectStream: (url, headers, login) => invoke("inspect_stream", { url, headers, login }),
+  addStream: (request) => invoke("add_stream", { request }),
   add: (url, fileName, saveDir, start, headers, expectedHash, login) =>
     invoke("add_download", { url, fileName, saveDir, start, headers, expectedHash, login }),
   setLogin: (id, login) => invoke("set_download_login", { id, login }),
@@ -59,7 +61,7 @@ const api = {
 // "finish:changed" (the when-everything-finishes choice) and "power:changed"
 // (a sleep or shut down is counting down),
 // "external:add" (from the browser, the clipboard or a second launch) and
-// "torrent:choose" (a torrent with several files was added: pick the files).
+// "torrent:choose" (a torrent with several files was added: pick the files),
 
 const $ = (s) => document.querySelector(s);
 const $$ = (s) => [...document.querySelectorAll(s)];
@@ -492,7 +494,11 @@ function renderDetails() {
   setText($("#d-resume-label"), torrent ? "Peers" : "Resume");
   setText($("#d-resume"), torrent
     ? `${d.connections} connected · ${d.seeds} seeds · ${d.peersSeen} found`
+    : d.stream ? "Supported: every finished part is kept, so a stopped download carries on from there"
     : d.resumable ? "Supported" : "Not supported, one connection, restarts from zero");
+  setShown($("#d-note-label"), !!d.note);
+  setShown($("#d-note"), !!d.note);
+  setText($("#d-note"), d.note ?? "");
   if (torrent) {
     setText($("#d-speeds"), `↓ ${fmtBytes(d.speed)}/s   ↑ ${fmtBytes(d.uploadSpeed)}/s`);
     setText($("#d-upload"), d.uploaded && d.totalSize
@@ -529,6 +535,7 @@ function renderDetails() {
   const some = torrent && d.filesTotal > n ? `${n} of ${d.filesTotal} files` : `${n} file${n === 1 ? "" : "s"}`;
   setText($("#d-conns"), torrent
     ? `${some}${isActive(d) ? ` · ${d.connections} peers` : ""}`
+    : d.stream ? (isActive(d) ? `${d.connections} connections` : "Downloaded in parts")
     : isActive(d) ? `${d.connections} connections · ${n} segments` : `${n} segments`);
   setText($("#d-progress"), total ? `${fmtBytes(d.downloaded)} · ${percent(d).toFixed(1)}%` : fmtBytes(d.downloaded));
   setText($("#d-total"), total ? fmtBytes(total) : "");
@@ -1147,6 +1154,9 @@ const dlgAdd = $("#dlg-add");
 let addLogin = null;     // the login typed for this dialog, once the server asked
 let probed = null;       // ProbeInfo for the single checked link
 let addHeaders = null;   // Cookie/Referer/User-Agent from the browser
+let addKind = null;      // what the browser extension found: hls | dash | media
+let addTitle = null;     // the title of the page it was found on
+let streamInfo = null;   // the qualities of the checked stream address
 
 function urlsFromBox() {
   return $("#add-urls").value.split(/\s+/).map((s) => s.trim()).filter(Boolean);
@@ -1187,10 +1197,13 @@ function addError(msg) {
   $("#add-error").textContent = msg || "";
   $("#add-error").classList.toggle("hidden", !msg);
 }
-async function openAdd({ url = "", headers = null, fileName = null, fromBrowser = false } = {}) {
+async function openAdd({ url = "", headers = null, fileName = null, fromBrowser = false, kind = null, title = null } = {}) {
   probed = null;
   addLogin = null;
   addHeaders = headers;
+  addKind = kind;
+  addTitle = title;
+  resetStream();
   $("#add-title").textContent = fromBrowser ? (headers?.length ? "Download from browser" : "Download copied address") : "Add download";
   $("#add-urls").value = url;
   $("#add-urls").rows = urlsFromBox().length > 3 ? 6 : 3;
@@ -1216,8 +1229,60 @@ $("#btn-add-empty").onclick = () => openAdd();
 $("#add-cancel").onclick = () => dlgAdd.close();
 $("#add-urls").addEventListener("input", () => {
   probed = null;
+  addKind = null;
+  addTitle = null;
+  resetStream();
   $("#add-info").classList.add("hidden");
 });
+
+// ---------- streams (HLS, DASH) and yt-dlp in the add dialog ----------
+const isStreamUrl = (s) => /^https?:\/\/[^?#\s]+\.(m3u8|mpd)([?#].*)?$/i.test(s);
+const fileSafe = (s) => String(s ?? "").replace(/[<>:"/\\|?*\u0000-\u001f]/g, "_").replace(/\s+/g, " ").trim();
+function fmtLength(s) {
+  s = Math.round(s || 0);
+  if (!s) return "";
+  const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), r = s % 60;
+  return h ? `${h}:${String(m).padStart(2, "0")}:${String(r).padStart(2, "0")}` : `${m}:${String(r).padStart(2, "0")}`;
+}
+function resetStream() {
+  streamInfo = null;
+  $("#add-stream").classList.add("hidden");
+  $("#add-info").classList.remove("stream", "ytdlp");
+}
+function showChoice() {
+  const c = streamInfo?.choices[$("#add-quality").selectedIndex] ?? streamInfo?.choices[0];
+  $("#add-audio-row").classList.toggle("hidden", !c?.audio);
+  $("#add-audio-note").classList.toggle("hidden", !c?.audio);
+  setText($("#add-audio-text"), c?.audio ? `Also save the sound (${c.audio}) as a second file` : "");
+  setText($("#add-audio-note"), c?.audio
+    ? "This stream keeps its sound apart from the picture. DownLite saves the sound as a second file next to the video. The two are not joined into one file, because that needs a program like ffmpeg, which DownLite does not include."
+    : "");
+}
+$("#add-quality").addEventListener("change", showChoice);
+/** The address is an HLS or DASH stream: list its qualities. */
+async function checkStream(url) {
+  streamInfo = await withLogin(async (login) => {
+    const info = await api.inspectStream(url, addHeaders, login);
+    addLogin = login;
+    return info;
+  }, addLogin);
+  probed = { stream: streamInfo.kind };
+  $("#add-quality").replaceChildren(...streamInfo.choices.map((c) => {
+    const o = document.createElement("option");
+    o.textContent = [c.label, c.size ? `about ${fmtBytes(c.size)}` : "", c.audio ? "sound as a second file" : ""].filter(Boolean).join(" · ");
+    return o;
+  }));
+  $("#add-name").value = `${fileSafe(addTitle || streamInfo.title) || "video"}.${streamInfo.videoExt}`;
+  $("#add-dir").value = streamInfo.suggestedDir;
+  $("#add-meta").textContent =
+    `${streamInfo.kind === "hls" ? "HLS" : "DASH"} stream${streamInfo.duration ? ` · ${fmtLength(streamInfo.duration)}` : ""} · ` +
+    "downloaded in parts, so Stop and Resume lose almost nothing";
+  $("#add-info").classList.add("stream");
+  $("#add-stream").classList.remove("hidden");
+  $("#add-info").classList.remove("hidden");
+  showChoice();
+  return probed;
+}
 
 async function checkLink() {
   const urls = urlsFromBox();
@@ -1238,11 +1303,13 @@ async function checkLink() {
   $("#add-check").disabled = true;
   $("#add-check").textContent = "Checking";
   try {
+    if (addKind === "hls" || addKind === "dash" || isStreamUrl(urls[0])) return await checkStream(urls[0]);
     probed = await withLogin(async (login) => {
       const info = await api.probe(urls[0], addHeaders, login);
       addLogin = login;
       return info;
     }, addLogin);
+    if (probed.stream) return await checkStream(urls[0]);
     $("#add-name").value = probed.fileName;
     $("#add-dir").value = probed.suggestedDir;
     $("#add-meta").textContent =
@@ -1259,6 +1326,12 @@ async function checkLink() {
   }
 }
 $("#add-check").onclick = checkLink;
+
+/** A list of links with stream addresses among them: each stream in its best quality, with its sound. */
+async function addBestStream(url, start) {
+  const info = await api.inspectStream(url, addHeaders, null);
+  return api.addStream({ url, headers: addHeaders ?? [], choice: 0, withAudio: true, fileName: fileSafe(addTitle || info.title) || null, saveDir: null, start, login: null });
+}
 
 // .torrent files: from the button in Add download, or dropped on the window
 async function addTorrentFiles(files) {
@@ -1363,7 +1436,15 @@ async function submitAdd(start) {
   addError("");
   const failures = [];
   try {
-    if (urls.length === 1 && probed && !probed.torrent) {
+    if (urls.length === 1 && streamInfo) {
+      const withAudio = !$("#add-audio-row").classList.contains("hidden") && $("#add-audio").checked;
+      const made = await withLogin((login) => api.addStream({
+        url: urls[0], headers: addHeaders ?? [], choice: Math.max(0, $("#add-quality").selectedIndex),
+        withAudio, fileName: $("#add-name").value, saveDir: $("#add-dir").value, start, login,
+      }), addLogin);
+      state.selected = made[0].id;
+      if (made.length > 1) toast("Saved as two files: the video, and its sound next to it");
+    } else if (urls.length === 1 && probed && !probed.torrent) {
       const hash = $("#add-hash").value.trim() || null;
       const d = await withLogin((login) => api.add(urls[0], $("#add-name").value, $("#add-dir").value, start, addHeaders, hash, login), addLogin);
       state.selected = d.id;
@@ -1371,6 +1452,10 @@ async function submitAdd(start) {
       for (const u of urls) {
         if (isTorrentSource(u)) {
           try { state.selected = await api.addTorrent(u, start); } catch (e) { failures.push({ u, e }); }
+          continue;
+        }
+        if (isStreamUrl(u)) {
+          try { state.selected = (await addBestStream(u, start))[0].id; } catch (e) { failures.push({ u, e: String(e).split("\u001f")[0] }); }
           continue;
         }
         try {
@@ -1952,6 +2037,7 @@ $("#s-save").onclick = async () => {
   }
 };
 
+
 // ---------- keyboard ----------
 document.addEventListener("keydown", (e) => {
   // Ctrl+F is ours, not the browser's find bar
@@ -2075,7 +2161,7 @@ listen("external:add", (e) => {
   if (d.cookies) headers.push(["Cookie", d.cookies]);
   if (d.referrer) headers.push(["Referer", d.referrer]);
   if (d.userAgent) headers.push(["User-Agent", d.userAgent]);
-  openAdd({ url: d.url, headers, fileName: d.fileName, fromBrowser: true });
+  openAdd({ url: d.url, headers, fileName: d.fileName, fromBrowser: true, kind: d.kind, title: d.title });
 });
 (async () => {
   state.settings = await guard(api.getSettings());

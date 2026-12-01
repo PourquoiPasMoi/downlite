@@ -197,6 +197,7 @@
             <dt id="d-url-label">Address</dt><dd id="d-url" class="mono ellipsis"></dd>
             <dt>Saved to</dt><dd id="d-path" class="mono ellipsis"></dd>
             <dt id="d-resume-label">Resume</dt><dd id="d-resume"></dd>
+            <dt class="hidden" id="d-note-label">About</dt><dd class="hidden" id="d-note"></dd>
             <dt class="h-only" id="d-limit-label">Limit</dt>
             <dd class="h-only limit-row" id="d-limit-row" title="Works together with the global limit: the lower of the two applies">
               <input id="d-limit" type="number" min="0" step="10" inputmode="numeric" placeholder="No limit" aria-labelledby="d-limit-label" />
@@ -292,7 +293,12 @@
       <div id="add-info" class="info hidden">
         <label>File name <input id="add-name" type="text" spellcheck="false" /></label>
         <label>Save to <input id="add-dir" type="text" spellcheck="false" /></label>
-        <label>Expected checksum, optional <input id="add-hash" type="text" spellcheck="false" autocomplete="off" placeholder="SHA-256, SHA-1 or MD5, checked when the download finishes" /></label>
+        <div id="add-stream" class="hidden">
+          <label>Quality <select id="add-quality"></select></label>
+          <label class="check" id="add-audio-row"><input type="checkbox" id="add-audio" checked /><span id="add-audio-text"></span></label>
+          <p class="muted small" id="add-audio-note"></p>
+        </div>
+        <label id="add-hash-row">Expected checksum, optional <input id="add-hash" type="text" spellcheck="false" autocomplete="off" placeholder="SHA-256, SHA-1 or MD5, checked when the download finishes" /></label>
         <div class="meta mono" id="add-meta"></div>
       </div>
       <div id="add-error" class="error hidden"></div>
@@ -562,6 +568,7 @@
           </div>
           <p class="muted small">A folder name makes a folder inside the download folder. A full path such as D:\Videos is used as it is. File types are written without the dot, separated by commas.</p>
         </section>
+
 
         <section class="set-sec hidden" data-sec="torrents">
           <h3>Torrents</h3>

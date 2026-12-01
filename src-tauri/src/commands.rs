@@ -5,7 +5,7 @@ use std::sync::Arc;
 use tauri::{AppHandle, State};
 use tauri_plugin_opener::OpenerExt;
 
-use crate::engine::manager::{AddOptions, ChecksumState};
+use crate::engine::manager::{AddOptions, ChecksumState, StreamInfo, StreamRequest};
 use crate::engine::model::{DownloadView, LoginInput, ProbeInfo, Settings};
 use crate::engine::DownloadManager;
 use crate::torrent::{TorrentHub, TorrentView};
@@ -26,6 +26,25 @@ pub async fn probe_url(
 ) -> Result<ProbeInfo, String> {
     mgr.probe_url(&url, &headers.unwrap_or_default(), login.as_ref()).await
 }
+
+/// The qualities of an HLS or DASH address, for the Add dialog.
+#[tauri::command]
+pub async fn inspect_stream(
+    mgr: Mgr<'_>,
+    url: String,
+    headers: Option<Vec<(String, String)>>,
+    login: Option<LoginInput>,
+) -> Result<StreamInfo, String> {
+    mgr.inspect_stream(&url, &headers.unwrap_or_default(), login.as_ref()).await
+}
+
+/// Download the chosen quality of a stream (and its separate audio, if wanted).
+#[tauri::command]
+pub async fn add_stream(mgr: Mgr<'_>, request: StreamRequest) -> Result<Vec<DownloadView>, String> {
+    let mgr: Arc<DownloadManager> = mgr.inner().clone();
+    mgr.add_stream(request).await
+}
+
 
 #[tauri::command]
 pub async fn add_download(

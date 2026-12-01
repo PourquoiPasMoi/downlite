@@ -290,7 +290,28 @@ pub(crate) fn on_external_download(app: &AppHandle, dl: bridge::ExternalDownload
         }
         return;
     }
-    if mgr.settings().confirm_browser_downloads {
+    let is_stream = matches!(dl.kind.as_deref(), Some("hls") | Some("dash"));
+    if is_stream && !mgr.settings().confirm_browser_downloads {
+        // nobody is asked: take the best quality, and its sound too
+        let app = app.clone();
+        tauri::async_runtime::spawn(async move {
+            let req = engine::manager::StreamRequest {
+                url: dl.url.clone(),
+                headers: dl.headers(),
+                choice: 0,
+                with_audio: true,
+                file_name: dl.title.clone().or(dl.file_name.clone()),
+                save_dir: None,
+                start: true,
+                login: None,
+            };
+            if let Err(e) = mgr.add_stream(req).await {
+                let why = e.split(engine::manager::LOGIN_MARK).next().unwrap_or(&e).to_string();
+                notify(&app, "Could not add video", &format!("{}
+{why}", dl.url));
+            }
+        });
+    } else if mgr.settings().confirm_browser_downloads || is_stream {
         show_main(app);
         let _ = app.emit("external:add", &dl);
     } else {
@@ -450,6 +471,8 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             commands::probe_url,
+            commands::inspect_stream,
+            commands::add_stream,
             commands::add_download,
             commands::list_downloads,
             commands::start_download,
