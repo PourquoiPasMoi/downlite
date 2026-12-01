@@ -6,8 +6,10 @@ use std::time::{Duration, Instant};
 
 use chrono::{Datelike, Local};
 use reqwest::Client;
+use serde::Serialize;
 use tokio_util::sync::CancellationToken;
 
+use super::checksum::{self, Hashes};
 use super::limiter::Limiter;
 use super::model::{
     default_categories, DownloadRecord, DownloadView, ProbeInfo, SegmentView, Settings, Status, ACCENTS,
@@ -31,6 +33,34 @@ pub trait EngineEvents: Send + Sync + 'static {
     /// A scheduled run has nothing left to do; `action` is the configured
     /// on-complete action (none | exit | sleep | shutdown).
     fn schedule_done(&self, _action: &str) {}
+    /// A checksum calculation started, moved on, finished or failed.
+    fn checksum(&self, _id: &str, _state: &ChecksumState) {}
+    /// The finished file does not match the checksum that was expected.
+    fn hash_mismatch(&self, _download: &DownloadView) {}
+}
+
+/// Progress of a checksum calculation, for the details panel.
+#[derive(Debug, Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChecksumState {
+    pub id: String,
+    pub running: bool,
+    pub done: u64,
+    pub total: u64,
+    pub result: Option<Hashes>,
+    pub error: Option<String>,
+}
+
+struct CheckJob {
+    cancel: AtomicBool,
+    state: Mutex<ChecksumState>,
+}
+
+/// Things a new download can carry besides its address.
+#[derive(Debug, Clone, Default)]
+pub struct AddOptions {
+    /// Checksum to verify when the download finishes (MD5, SHA-1 or SHA-256, hex).
+    pub expected_hash: Option<String>,
 }
 
 impl<F: Fn(Vec<DownloadView>) + Send + Sync + 'static> EngineEvents for F {
@@ -45,6 +75,7 @@ pub(crate) struct Job {
     pub cancel: Mutex<Option<CancellationToken>>,
     pub conns: AtomicUsize,
     speed: Mutex<SpeedMeter>,
+    hash_checking: AtomicBool,
 }
 
 struct SpeedMeter {
@@ -61,6 +92,7 @@ impl Job {
             cancel: Mutex::new(None),
             conns: AtomicUsize::new(0),
             speed: Mutex::new(SpeedMeter { last_bytes: bytes, last_at: Instant::now(), value: 0.0 }),
+            hash_checking: AtomicBool::new(false),
         })
     }
 }
@@ -84,6 +116,7 @@ pub struct DownloadManager {
     pub(crate) limiter: Limiter,
     dirty: AtomicBool,
     scheduler: Mutex<SchedulerState>,
+    checks: Mutex<HashMap<String, Arc<CheckJob>>>,
 }
 
 impl DownloadManager {
@@ -132,6 +165,7 @@ impl DownloadManager {
             limiter,
             dirty: AtomicBool::new(true),
             scheduler: Mutex::new(SchedulerState::default()),
+            checks: Mutex::new(HashMap::new()),
         });
         mgr.spawn_ticker();
         mgr
@@ -197,6 +231,7 @@ impl DownloadManager {
                     r.segments.clear();
                     r.error = None;
                     r.completed_at = None;
+                    r.hash_ok = None;
                 }
                 jobs.insert(r.id.clone(), Job::new(r));
                 added += 1;
@@ -254,6 +289,26 @@ impl DownloadManager {
         start: bool,
         headers: Vec<(String, String)>,
     ) -> Result<DownloadView, String> {
+        self.add_with(url, file_name, save_dir, start, headers, AddOptions::default()).await
+    }
+
+    pub async fn add_with(
+        self: &Arc<Self>,
+        url: String,
+        file_name: Option<String>,
+        save_dir: Option<String>,
+        start: bool,
+        headers: Vec<(String, String)>,
+        opts: AddOptions,
+    ) -> Result<DownloadView, String> {
+        let expected_hash = match opts.expected_hash.as_deref().map(str::trim).filter(|h| !h.is_empty()) {
+            Some(h) => Some(
+                checksum::parse_expected(h)
+                    .ok_or("That is not a valid MD5, SHA-1 or SHA-256 checksum")?
+                    .1,
+            ),
+            None => None,
+        };
         let p = probe(&self.client, &url, &headers).await?;
         let name = file_name
             .map(|n| n.trim().to_string())
@@ -293,6 +348,8 @@ impl DownloadManager {
                 category,
                 created_at: now_ms(),
                 completed_at: None,
+                expected_hash,
+                hash_ok: None,
             };
             let job = Job::new(rec.clone());
             jobs.insert(rec.id.clone(), job.clone());
@@ -359,6 +416,9 @@ impl DownloadManager {
         if let Some(t) = job.cancel.lock().unwrap().as_ref() {
             t.cancel();
         }
+        if let Some(c) = self.checks.lock().unwrap().remove(id) {
+            c.cancel.store(true, Ordering::Relaxed);
+        }
         self.changed();
         self.save_records();
 
@@ -400,7 +460,9 @@ impl DownloadManager {
             r.status = Status::Queued;
             r.error = None;
             r.completed_at = None;
+            r.hash_ok = None;
         }
+        self.checks.lock().unwrap().remove(id);
         self.changed();
         self.save_records();
         self.pump();
@@ -475,6 +537,126 @@ impl DownloadManager {
         store::save(&self.settings_path, &new).map_err(|e| e.to_string())?;
         self.pump();
         Ok(new)
+    }
+
+    // ---------- checksums ----------
+
+    /// Calculate SHA-256, SHA-1 and MD5 of a finished download in the
+    /// background. Progress goes out through `EngineEvents::checksum`.
+    pub fn start_checksum(self: &Arc<Self>, id: &str) -> Result<(), String> {
+        let job = self.job(id)?;
+        let (path, done) = {
+            let r = job.rec.lock().unwrap();
+            (r.final_path(), r.status == Status::Completed)
+        };
+        if !done {
+            return Err("The download is not finished yet".into());
+        }
+        if !path.is_file() {
+            return Err("The file is not on disk any more".into());
+        }
+        let check = Arc::new(CheckJob {
+            cancel: AtomicBool::new(false),
+            state: Mutex::new(ChecksumState { id: id.to_string(), running: true, ..Default::default() }),
+        });
+        {
+            let mut checks = self.checks.lock().unwrap();
+            if checks.get(id).is_some_and(|c| c.state.lock().unwrap().running) {
+                return Ok(()); // already on its way
+            }
+            checks.insert(id.to_string(), check.clone());
+        }
+        let mgr = self.clone();
+        let id = id.to_string();
+        tauri::async_runtime::spawn_blocking(move || {
+            let mut last = Instant::now() - Duration::from_secs(1);
+            let res = checksum::compute(&path, None, &check.cancel, |done, total| {
+                let mut st = check.state.lock().unwrap();
+                st.done = done;
+                st.total = total;
+                if last.elapsed() >= Duration::from_millis(150) {
+                    last = Instant::now();
+                    let snap = st.clone();
+                    drop(st);
+                    mgr.events.checksum(&id, &snap);
+                }
+            });
+            let snap = {
+                let mut st = check.state.lock().unwrap();
+                st.running = false;
+                match res {
+                    Ok(h) => {
+                        st.done = st.total;
+                        st.result = Some(h);
+                    }
+                    Err(e) => st.error = Some(e),
+                }
+                st.clone()
+            };
+            if let Some(h) = &snap.result {
+                mgr.settle_expected(&id, h);
+            }
+            mgr.events.checksum(&id, &snap);
+        });
+        Ok(())
+    }
+
+    pub fn cancel_checksum(&self, id: &str) {
+        if let Some(c) = self.checks.lock().unwrap().get(id) {
+            c.cancel.store(true, Ordering::Relaxed);
+        }
+    }
+
+    /// Where a checksum calculation stands (also the last result, until the
+    /// download is removed or restarted).
+    pub fn checksum_state(&self, id: &str) -> ChecksumState {
+        match self.checks.lock().unwrap().get(id) {
+            Some(c) => c.state.lock().unwrap().clone(),
+            None => ChecksumState { id: id.to_string(), ..Default::default() },
+        }
+    }
+
+    /// A full calculation finished: if a checksum was expected, it gets its verdict.
+    fn settle_expected(&self, id: &str, h: &Hashes) {
+        let Ok(job) = self.job(id) else { return };
+        let verdict = {
+            let r = job.rec.lock().unwrap();
+            r.expected_hash.as_deref().and_then(checksum::parse_expected).map(|(a, hex)| h.get(a) == hex)
+        };
+        if verdict.is_some() {
+            job.rec.lock().unwrap().hash_ok = verdict;
+            self.changed();
+            self.save_records();
+        }
+    }
+
+    /// A download just finished: verify the checksum that was expected, off the
+    /// worker threads, and warn when it does not match.
+    fn verify_expected(self: &Arc<Self>, job: &Arc<Job>) {
+        let (expected, path) = {
+            let r = job.rec.lock().unwrap();
+            (r.expected_hash.clone(), r.final_path())
+        };
+        let Some((algo, want)) = expected.as_deref().and_then(checksum::parse_expected) else { return };
+        job.hash_checking.store(true, Ordering::Relaxed);
+        self.changed();
+        let (mgr, job) = (self.clone(), job.clone());
+        tauri::async_runtime::spawn_blocking(move || {
+            let res = checksum::compute(&path, Some(algo), &AtomicBool::new(false), |_, _| {});
+            job.hash_checking.store(false, Ordering::Relaxed);
+            match res {
+                Ok(h) => {
+                    let ok = h.get(algo) == want;
+                    job.rec.lock().unwrap().hash_ok = Some(ok);
+                    mgr.changed();
+                    mgr.save_records();
+                    if !ok {
+                        mgr.events.hash_mismatch(&view_of(&job));
+                    }
+                }
+                Err(_) => mgr.changed(),
+            }
+        });
     }
 
     // ---------- scheduling ----------
@@ -553,7 +735,10 @@ impl DownloadManager {
         let still_listed = self.jobs.lock().unwrap().contains_key(&job.rec.lock().unwrap().id);
         if still_listed {
             match outcome {
-                Some(true) => self.events.finished(&view_of(&job)),
+                Some(true) => {
+                    self.events.finished(&view_of(&job));
+                    self.verify_expected(&job);
+                }
                 Some(false) => self.events.failed(&view_of(&job)),
                 None => {}
             }
@@ -728,6 +913,9 @@ fn view_of(job: &Job) -> DownloadView {
         eta,
         connections: job.conns.load(Ordering::SeqCst),
         segments,
+        expected_hash: r.expected_hash.clone(),
+        hash_ok: r.hash_ok,
+        hash_checking: job.hash_checking.load(Ordering::Relaxed),
     }
 }
 

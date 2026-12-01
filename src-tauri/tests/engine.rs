@@ -163,3 +163,119 @@ async fn dynamic_segmentation_splits_slow_segment() {
     assert!(started.elapsed() < Duration::from_secs(4));
     assert!(std::fs::read(dir.join("dl").join("big.bin")).unwrap() == *data);
 }
+
+/// Records what the engine reports besides the list, so a test can wait for it.
+#[derive(Default)]
+struct Spy {
+    mismatches: std::sync::Mutex<Vec<String>>,
+}
+
+struct SpyEvents(Arc<Spy>);
+
+impl downlite_lib::engine::manager::EngineEvents for SpyEvents {
+    fn updated(&self, _list: Vec<DownloadView>) {}
+    fn hash_mismatch(&self, d: &DownloadView) {
+        self.0.mismatches.lock().unwrap().push(d.file_name.clone());
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn checksums_manual_and_expected() {
+    use downlite_lib::engine::checksum::{compute, parse_expected};
+    use downlite_lib::engine::manager::AddOptions;
+    use std::sync::atomic::AtomicBool;
+
+    let data = test_data(3 * 1024 * 1024 + 5);
+    let url = serve(data.clone(), true, 0).await;
+    let dir = temp_dir("sum");
+    let spy = Arc::new(Spy::default());
+    let mgr = DownloadManager::new(Box::new(SpyEvents(spy.clone())), dir.join("data"), dir.join("dl"));
+
+    // What the right answer is, computed from the bytes the server holds.
+    let reference = dir.join("ref.bin");
+    std::fs::write(&reference, &*data).unwrap();
+    let want = compute(&reference, None, &AtomicBool::new(false), |_, _| {}).unwrap();
+
+    // A malformed expected value is refused before anything is added.
+    let bad = mgr
+        .add_with(url.clone(), None, None, true, vec![], AddOptions { expected_hash: Some("12345".into()) })
+        .await;
+    assert!(bad.is_err());
+    assert!(mgr.list().is_empty());
+
+    // Right checksum (spaced and upper case, as people paste them): verified on completion.
+    let spaced = want.sha256.to_uppercase().as_bytes().chunks(8).map(|c| std::str::from_utf8(c).unwrap()).collect::<Vec<_>>().join(" ");
+    let d = mgr
+        .add_with(url.clone(), Some("good.bin".into()), None, true, vec![], AddOptions { expected_hash: Some(spaced) })
+        .await
+        .unwrap();
+    let done = wait_for(&mgr, &d.id, 30, |d| d.status == Status::Completed && d.hash_ok.is_some()).await;
+    assert_eq!(done.hash_ok, Some(true));
+    assert!(spy.mismatches.lock().unwrap().is_empty());
+
+    // Wrong checksum: flagged, and the host is told.
+    let wrong = "0".repeat(64);
+    let d2 = mgr
+        .add_with(url.clone(), Some("bad.bin".into()), None, true, vec![], AddOptions { expected_hash: Some(wrong) })
+        .await
+        .unwrap();
+    let done2 = wait_for(&mgr, &d2.id, 30, |d| d.status == Status::Completed && d.hash_ok.is_some()).await;
+    assert_eq!(done2.hash_ok, Some(false));
+    assert_eq!(spy.mismatches.lock().unwrap().as_slice(), ["bad.bin".to_string()]);
+
+    // The expected value survives a restart of the app.
+    mgr.save_records();
+    let again = DownloadManager::new(Box::new(|_: Vec<DownloadView>| {}), dir.join("data"), dir.join("dl"));
+    let reloaded = find(&again, &d2.id);
+    assert_eq!(reloaded.hash_ok, Some(false));
+    assert_eq!(reloaded.expected_hash.as_deref(), Some("0".repeat(64).as_str()));
+
+    // The manual calculation gives all three digests and reports progress.
+    mgr.start_checksum(&d.id).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let st = loop {
+        let st = mgr.checksum_state(&d.id);
+        if !st.running && (st.result.is_some() || st.error.is_some()) {
+            break st;
+        }
+        assert!(Instant::now() < deadline, "checksum never finished");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+    let got = st.result.expect("a result");
+    assert_eq!(got, want);
+    assert_eq!(st.done, data.len() as u64);
+    assert!(parse_expected(&got.md5).is_some() && parse_expected(&got.sha1).is_some());
+
+    // Not available for something that has not finished.
+    let slow = serve(data.clone(), true, 256 * 1024).await;
+    let d3 = mgr.add(slow, Some("slow.bin".into()), None, true, vec![]).await.unwrap();
+    assert!(mgr.start_checksum(&d3.id).is_err());
+    mgr.pause(&d3.id).unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn checksum_can_be_cancelled() {
+    use std::sync::atomic::AtomicBool;
+    let dir = temp_dir("sumcancel");
+    // A file big enough that the calculation outlasts the cancel.
+    let big = dir.join("big.bin");
+    {
+        use std::io::Write;
+        let mut f = std::fs::File::create(&big).unwrap();
+        let block = vec![7u8; 1024 * 1024];
+        for _ in 0..256 {
+            f.write_all(&block).unwrap();
+        }
+    }
+    let cancel = AtomicBool::new(false);
+    let mut calls = 0;
+    let res = downlite_lib::engine::checksum::compute(&big, None, &cancel, |done, total| {
+        calls += 1;
+        assert!(done <= total);
+        if done > 16 * 1024 * 1024 {
+            cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+    });
+    assert_eq!(res.unwrap_err(), "Cancelled");
+    assert!(calls > 5);
+}

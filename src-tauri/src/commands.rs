@@ -5,6 +5,7 @@ use std::sync::Arc;
 use tauri::{AppHandle, State};
 use tauri_plugin_opener::OpenerExt;
 
+use crate::engine::manager::{AddOptions, ChecksumState};
 use crate::engine::model::{DownloadView, ProbeInfo, Settings};
 use crate::engine::DownloadManager;
 use crate::torrent::{TorrentHub, TorrentView};
@@ -33,9 +34,11 @@ pub async fn add_download(
     save_dir: Option<String>,
     start: Option<bool>,
     headers: Option<Vec<(String, String)>>,
+    expected_hash: Option<String>,
 ) -> Result<DownloadView, String> {
     let mgr: Arc<DownloadManager> = mgr.inner().clone();
-    mgr.add(url, file_name, save_dir, start.unwrap_or(true), headers.unwrap_or_default())
+    let opts = AddOptions { expected_hash };
+    mgr.add_with(url, file_name, save_dir, start.unwrap_or(true), headers.unwrap_or_default(), opts)
         .await
 }
 
@@ -85,6 +88,26 @@ pub async fn remove_download(
         return hub.remove(&id, delete_file.unwrap_or(false)).await;
     }
     mgr.inner().remove(&id, delete_file.unwrap_or(false))
+}
+
+/// Start calculating SHA-256, SHA-1 and MD5 of a finished download. Progress
+/// arrives as "checksum:update" events.
+#[tauri::command]
+pub fn verify_checksum(mgr: Mgr<'_>, id: String) -> Result<(), String> {
+    if is_torrent(&id) {
+        return Err("Checksums are for single downloads, not torrents".into());
+    }
+    mgr.inner().start_checksum(&id)
+}
+
+#[tauri::command]
+pub fn cancel_checksum(mgr: Mgr<'_>, id: String) {
+    mgr.cancel_checksum(&id);
+}
+
+#[tauri::command]
+pub fn checksum_state(mgr: Mgr<'_>, id: String) -> ChecksumState {
+    mgr.checksum_state(&id)
 }
 
 #[tauri::command]

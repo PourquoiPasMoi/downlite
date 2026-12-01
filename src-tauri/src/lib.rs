@@ -19,7 +19,7 @@ use tauri::{AppHandle, Emitter, Manager, WindowEvent};
 use tauri_plugin_autostart::ManagerExt as _;
 use tauri_plugin_notification::NotificationExt;
 
-use engine::manager::EngineEvents;
+use engine::manager::{ChecksumState, EngineEvents};
 use engine::model::DownloadView;
 use engine::DownloadManager;
 use torrent::TorrentHub;
@@ -118,6 +118,20 @@ impl EngineEvents for HostEvents {
     fn failed(&self, d: &DownloadView) {
         let why = d.error.clone().unwrap_or_default();
         self.notify("Download failed", &format!("{}\n{why}", d.file_name));
+    }
+
+    fn checksum(&self, _id: &str, state: &ChecksumState) {
+        // Progress is only worth sending while the window can show it; the
+        // panel asks for the state again when it comes back.
+        if ui_visible(&self.app) {
+            let _ = self.app.emit("checksum:update", state);
+        } else {
+            mark_ui_behind();
+        }
+    }
+
+    fn hash_mismatch(&self, d: &DownloadView) {
+        self.notify("Checksum does not match", &format!("{}\nThe file may be damaged or not the one you expected", d.file_name));
     }
 
     fn schedule_done(&self, action: &str) {
@@ -421,6 +435,9 @@ pub fn run() {
             commands::pause_all,
             commands::remove_download,
             commands::restart_download,
+            commands::verify_checksum,
+            commands::cancel_checksum,
+            commands::checksum_state,
             commands::remove_completed,
             commands::update_url,
             commands::open_file,

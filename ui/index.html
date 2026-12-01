@@ -184,6 +184,23 @@
             <dt class="t-only">Speed</dt><dd id="d-speeds" class="t-only mono"></dd>
             <dt class="t-only">Sent</dt><dd id="d-upload" class="t-only"></dd>
           </dl>
+          <div class="checksum hidden" id="d-checksum">
+            <div class="filemap-head">
+              <span>Checksum</span>
+              <span class="cs-tools">
+                <button type="button" class="btn ghost small-btn" id="cs-run" title="Calculate SHA-256, SHA-1 and MD5 of the file"><svg class="i"><use href="#i-done"/></svg>Calculate</button>
+                <button type="button" class="btn ghost small-btn hidden" id="cs-cancel" title="Stop calculating"><svg class="i"><use href="#i-x"/></svg>Cancel</button>
+              </span>
+            </div>
+            <div class="cs-bar hidden" id="cs-bar"><div class="bar"><div class="fill" id="cs-fill"></div></div><span class="mono" id="cs-pct"></span></div>
+            <div class="cs-list hidden" id="cs-list">
+              <div class="cs-row" data-h="sha256"><span class="cs-name">SHA-256</span><span class="cs-val mono"></span><button type="button" class="btn ghost small-btn cs-copy" title="Copy SHA-256" aria-label="Copy SHA-256"><svg class="i"><use href="#i-copy"/></svg></button></div>
+              <div class="cs-row" data-h="sha1"><span class="cs-name">SHA-1</span><span class="cs-val mono"></span><button type="button" class="btn ghost small-btn cs-copy" title="Copy SHA-1" aria-label="Copy SHA-1"><svg class="i"><use href="#i-copy"/></svg></button></div>
+              <div class="cs-row" data-h="md5"><span class="cs-name">MD5</span><span class="cs-val mono"></span><button type="button" class="btn ghost small-btn cs-copy" title="Copy MD5" aria-label="Copy MD5"><svg class="i"><use href="#i-copy"/></svg></button></div>
+            </div>
+            <label class="cs-expect"><span>Expected</span><input type="text" id="cs-expected" spellcheck="false" autocomplete="off" placeholder="Paste a SHA-256, SHA-1 or MD5 to compare" /></label>
+            <p class="cs-verdict" id="cs-verdict" role="status"></p>
+          </div>
           <div class="peers hidden" id="d-peers">
             <div class="filemap-head">
               <span>Peers <span class="mono muted" id="d-peer-count"></span></span>
@@ -252,6 +269,7 @@
       <div id="add-info" class="info hidden">
         <label>File name <input id="add-name" type="text" spellcheck="false" /></label>
         <label>Save to <input id="add-dir" type="text" spellcheck="false" /></label>
+        <label>Expected checksum, optional <input id="add-hash" type="text" spellcheck="false" autocomplete="off" placeholder="SHA-256, SHA-1 or MD5, checked when the download finishes" /></label>
         <div class="meta mono" id="add-meta"></div>
       </div>
       <div id="add-error" class="error hidden"></div>

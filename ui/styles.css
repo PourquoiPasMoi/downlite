@@ -757,6 +757,31 @@ body.resizing * { user-select: none; }
 .details-body > .left { display: flex; flex-direction: column; gap: var(--sp-4); min-height: 0; min-width: 0; }
 .peers { flex: 1; min-height: calc(120 * var(--u)); display: flex; flex-direction: column; }
 .peers .filemap-head { align-items: center; margin-bottom: var(--sp-1); }
+/* checksum, in the details panel */
+.details-body > .left { overflow-y: auto; }
+.checksum { display: flex; flex-direction: column; gap: var(--sp-2); flex-shrink: 0; }
+.checksum .filemap-head { align-items: center; margin-bottom: 0; }
+.cs-tools { display: inline-flex; gap: 2px; }
+.cs-bar { display: flex; align-items: center; gap: var(--sp-3); min-height: var(--ctl-sm); }
+.cs-bar .bar { flex: 1; }
+.cs-bar .mono { min-width: calc(40 * var(--u)); text-align: right; color: var(--text-2); }
+.cs-list { border: 1px solid var(--line); border-radius: var(--r-md); }
+.cs-row {
+  display: grid; grid-template-columns: calc(54 * var(--u)) minmax(0, 1fr) auto; align-items: center; gap: var(--sp-2);
+  padding: 1px var(--sp-1) 1px var(--sp-2); border-top: 1px solid var(--line);
+  transition: background-color var(--t-mid) var(--ease);
+}
+.cs-row:first-child { border-top: 0; }
+.cs-name { color: var(--muted); font-size: var(--fs-sm); }
+.cs-val { color: var(--text-2); font-size: var(--fs-xs); line-height: 1.35; overflow-wrap: anywhere; user-select: text; transition: color var(--t-mid) var(--ease); }
+.cs-row.hit { background: color-mix(in srgb, var(--positive) 10%, transparent); }
+.cs-row.hit .cs-val { color: var(--positive); }
+.cs-copy { width: var(--ctl-sm); padding: 0; }
+.cs-expect { display: flex; align-items: center; gap: var(--sp-3); margin: 0; font-size: var(--fs-md); color: var(--muted); }
+.cs-expect input[type=text] { flex: 1; width: auto; min-width: 0; margin: 0; padding-top: 2px; padding-bottom: 2px; font-family: var(--mono); font-size: var(--fs-sm); }
+.cs-verdict { margin: 0; min-height: calc(18 * var(--u)); font-size: var(--fs-md); color: var(--muted); line-height: 1.4; }
+.cs-verdict.ok { color: var(--positive); }
+.cs-verdict.bad { color: var(--negative); }
 .small-btn { height: var(--ctl-sm); padding: 0 var(--sp-2); font-size: var(--fs-sm); gap: 6px; }
 .small-btn .i { width: calc(14 * var(--u)); height: calc(14 * var(--u)); }
 .peer-table { flex: 1; min-height: 0; overflow: auto; border: 1px solid var(--line); border-radius: var(--r-md); }

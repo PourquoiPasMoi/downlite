@@ -1,3 +1,4 @@
+pub mod checksum;
 pub mod limiter;
 pub mod manager;
 pub mod model;

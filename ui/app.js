@@ -5,8 +5,11 @@ const { listen } = window.__TAURI__.event;
 
 const api = {
   probe: (url, headers) => invoke("probe_url", { url, headers }),
-  add: (url, fileName, saveDir, start, headers) =>
-    invoke("add_download", { url, fileName, saveDir, start, headers }),
+  add: (url, fileName, saveDir, start, headers, expectedHash) =>
+    invoke("add_download", { url, fileName, saveDir, start, headers, expectedHash }),
+  verifyChecksum: (id) => invoke("verify_checksum", { id }),
+  cancelChecksum: (id) => invoke("cancel_checksum", { id }),
+  checksumState: (id) => invoke("checksum_state", { id }),
   list: () => invoke("list_downloads"),
   start: (id) => invoke("start_download", { id }),
   stop: (id) => invoke("pause_download", { id }),
@@ -44,6 +47,7 @@ const api = {
   importData: (path) => invoke("import_data", { path }),
 };
 // Events: "downloads:update" and "torrents:update" (full lists),
+// "checksum:update" (progress and result of a checksum calculation),
 // "external:add" (from the browser, the clipboard or a second launch) and
 // "torrent:choose" (a torrent with several files was added: pick the files).
 
@@ -461,6 +465,7 @@ function renderDetails() {
     completed: "Complete",
     error: d.error ? `Failed: ${d.error}` : "Failed",
   }[d.status];
+  Checksum.show(d);
   setText($("#d-state"), d.stopping ? "Stopping" : d.seeding ? `Seeding · ${fmtBytes(d.uploadSpeed)}/s up` : label);
   setTitle($("#d-state"), d.error ?? "");
   const torrent = isTorrent(d);
@@ -542,6 +547,111 @@ function renderDetails() {
     head.style.left = `${f * 100}%`;
   });
 }
+
+// ---------- checksum (details panel) ----------
+// SHA-256, SHA-1 and MD5 of a finished file, calculated by the engine in the
+// background. The expected value is compared here, as it is typed.
+const Checksum = (() => {
+  const self = { id: null, st: null, expected: "", hashOk: null };
+  const root = $("#d-checksum");
+  const input = $("#cs-expected");
+  const NAMES = { sha256: "SHA-256", sha1: "SHA-1", md5: "MD5" };
+  const BY_LEN = { 64: "sha256", 40: "sha1", 32: "md5" };
+  /** A pasted checksum: spaces, colons and a "sha256:" tag are ignored; its length tells the type. */
+  function parse(text) {
+    let s = text.trim();
+    const tag = /^([a-z][a-z0-9-]{1,7}):(.{9,})$/i.exec(s);
+    if (tag && !/^[0-9a-f]+$/i.test(tag[1])) s = tag[2];
+    const hex = s.replace(/[\s:-]/g, "").toLowerCase();
+    return /^[0-9a-f]+$/.test(hex) && BY_LEN[hex.length] ? { algo: BY_LEN[hex.length], hex } : null;
+  }
+  function verdict() {
+    const typed = input.value.trim();
+    const res = self.st?.result;
+    if (typed) {
+      const exp = parse(typed);
+      if (!exp) return { text: "That is not a SHA-256, SHA-1 or MD5 value", cls: "", hit: null };
+      if (res) {
+        return res[exp.algo] === exp.hex
+          ? { text: `Matches the file (${NAMES[exp.algo]})`, cls: "ok", hit: exp.algo }
+          : { text: `Does not match the file (${NAMES[exp.algo]})`, cls: "bad", hit: null };
+      }
+      return { text: self.st?.running ? "Comparing when the calculation is done" : "Press Calculate to compare", cls: "", hit: null };
+    }
+    if (self.checking) return { text: "Checking the checksum you gave when adding", cls: "", hit: null };
+    if (self.hashOk === true) return { text: "Matches the checksum you gave when adding", cls: "ok", hit: null };
+    if (self.hashOk === false) return { text: "Does not match the checksum you gave when adding", cls: "bad", hit: null };
+    return { text: "", cls: "", hit: null };
+  }
+  function paint() {
+    const st = self.st;
+    const running = !!st?.running;
+    setShown($("#cs-cancel"), running);
+    $("#cs-run").disabled = running;
+    setText($("#cs-run").lastChild, st?.result ? "Calculate again" : "Calculate");
+    setShown($("#cs-bar"), running);
+    const frac = st?.total ? Math.min(1, st.done / st.total) : 0;
+    const tf = `scaleX(${frac})`;
+    const fill = $("#cs-fill");
+    if (fill._tf !== tf) { fill._tf = tf; fill.style.transform = tf; }
+    setText($("#cs-pct"), running ? `${Math.floor(frac * 100)}%` : "");
+    const res = st?.result;
+    setShown($("#cs-list"), !!res);
+    const v = verdict();
+    for (const row of $$("#cs-list .cs-row")) {
+      const k = row.dataset.h;
+      setText(row.querySelector(".cs-val"), res?.[k] ?? "");
+      row.classList.toggle("hit", v.hit === k);
+    }
+    const vEl = $("#cs-verdict");
+    setText(vEl, st?.error && st.error !== "Cancelled" ? st.error : v.text);
+    setClass(vEl, `cs-verdict ${st?.error && st.error !== "Cancelled" ? "bad" : v.cls}`.trim());
+  }
+  async function load(id) {
+    try {
+      const st = await api.checksumState(id);
+      if (self.id === id) { self.st = st; paint(); }
+    } catch { /* download removed meanwhile */ }
+  }
+  /** Called with the selected download every time the panel is drawn. */
+  self.show = (d) => {
+    const on = !isTorrent(d) && d.status === "completed";
+    root.classList.toggle("hidden", !on);
+    if (!on) { self.id = null; return; }
+    if (self.id !== d.id) {
+      self.id = d.id;
+      self.st = null;
+      input.value = d.expectedHash || "";
+      load(d.id);
+    }
+    self.hashOk = d.hashOk;
+    self.checking = d.hashChecking;
+    paint();
+  };
+  /** Back from being hidden: progress events were skipped meanwhile. */
+  self.sync = () => { if (self.id && self.st?.running) load(self.id); };
+  input.addEventListener("input", paint);
+  $("#cs-run").onclick = async () => {
+    if (!self.id) return;
+    self.st = { running: true, done: 0, total: 0 };
+    paint();
+    await guard(api.verifyChecksum(self.id));
+    load(self.id);
+  };
+  $("#cs-cancel").onclick = () => self.id && guard(api.cancelChecksum(self.id));
+  $("#cs-list").addEventListener("click", async (e) => {
+    const b = e.target.closest(".cs-copy");
+    if (!b) return;
+    const key = b.closest(".cs-row").dataset.h;
+    const value = self.st?.result?.[key];
+    if (!value) return;
+    try { await navigator.clipboard.writeText(value); toast(`${NAMES[key]} copied`); } catch { toast("Could not copy"); }
+  });
+  listen("checksum:update", (e) => {
+    if (e.payload.id === self.id) { self.st = e.payload; paint(); }
+  });
+  return self;
+})();
 
 function updateButtons() {
   const d = selectedItem();
@@ -962,6 +1072,7 @@ async function openAdd({ url = "", headers = null, fileName = null, fromBrowser 
   $("#add-urls").value = url;
   $("#add-urls").rows = urlsFromBox().length > 3 ? 6 : 3;
   $("#add-info").classList.add("hidden");
+  $("#add-hash").value = "";
   addError("");
   if (!url) {
     try {
@@ -1126,7 +1237,7 @@ async function submitAdd(start) {
   const failures = [];
   try {
     if (urls.length === 1 && probed && !probed.torrent) {
-      const d = await api.add(urls[0], $("#add-name").value, $("#add-dir").value, start, addHeaders);
+      const d = await api.add(urls[0], $("#add-name").value, $("#add-dir").value, start, addHeaders, $("#add-hash").value.trim() || null);
       state.selected = d.id;
     } else {
       for (const u of urls) {
@@ -1559,6 +1670,7 @@ document.addEventListener("paste", (e) => {
 // ---------- data ----------
 async function refresh() {
   [state.http, state.torrents] = await Promise.all([api.list(), api.listTorrents()]);
+  Checksum.sync();
   mergeItems();
   Flow.sample(state.items);
   Files.check();

@@ -65,6 +65,13 @@ pub struct DownloadRecord {
     pub category: String,
     pub created_at: u64,
     pub completed_at: Option<u64>,
+    /// Checksum the person expects (lower-case hex of an MD5, SHA-1 or SHA-256),
+    /// checked when the download finishes.
+    #[serde(default)]
+    pub expected_hash: Option<String>,
+    /// Result of that check: Some(true) matches, Some(false) does not.
+    #[serde(default)]
+    pub hash_ok: Option<bool>,
 }
 
 impl DownloadRecord {
@@ -111,6 +118,10 @@ pub struct DownloadView {
     pub eta: Option<u64>,
     pub connections: usize,
     pub segments: Vec<SegmentView>,
+    pub expected_hash: Option<String>,
+    pub hash_ok: Option<bool>,
+    /// The expected checksum is being computed right now.
+    pub hash_checking: bool,
 }
 
 /// Name of the category for files that match no other one.
