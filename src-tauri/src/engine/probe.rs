@@ -78,11 +78,14 @@ pub async fn probe_typed(
         return Err(ProbeError::Invalid("Only http and https links are supported".into()));
     }
 
-    let mut req = with_headers(client.get(parsed.clone()), headers).header(RANGE, "bytes=0-0");
-    if let Some(l) = login {
-        req = req.basic_auth(&l.user, Some(&l.password));
-    }
-    let resp = tokio::time::timeout(std::time::Duration::from_secs(30), req.send())
+    let shape = |req: reqwest::RequestBuilder| {
+        let req = with_headers(req, headers).header(RANGE, "bytes=0-0");
+        match login {
+            Some(l) => req.basic_auth(&l.user, Some(&l.password)),
+            None => req,
+        }
+    };
+    let resp = tokio::time::timeout(std::time::Duration::from_secs(30), super::net::send_get(client, &parsed, shape))
         .await
         .map_err(|_| ProbeError::Network("The server did not answer".to_string()))?
         .map_err(|e| ProbeError::Network(format!("Could not connect: {}", describe(&e))))?;

@@ -387,7 +387,12 @@ async fn single_attempt(ctx: &Ctx, total: Option<u64>) -> Result<(), FetchError>
 
 impl Ctx {
     fn request(&self) -> reqwest::RequestBuilder {
-        let req = super::probe::with_headers(self.mgr.client().get(&self.url), &self.headers);
+        let client = self.mgr.client();
+        let req = match reqwest::Url::parse(&self.url) {
+            Ok(u) => super::net::get(&client, &u),
+            Err(_) => client.get(&self.url),
+        };
+        let req = super::probe::with_headers(req, &self.headers);
         // A server that wants a login gets it with every request.
         match self.auth_host.as_deref().and_then(|k| self.mgr.login_for(k)) {
             Some(l) => req.basic_auth(l.user, Some(l.password)),

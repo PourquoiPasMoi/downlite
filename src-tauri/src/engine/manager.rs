@@ -234,6 +234,7 @@ impl DownloadManager {
             jobs.insert(rec.id.clone(), Job::new(rec));
         }
 
+        net::init();
         let creds = CredStore::open(data_dir.join("credentials.json"));
         settings.proxy.password.clear();
         settings.proxy.password_set = creds.has(PROXY_KEY);
@@ -1480,7 +1481,7 @@ fn effective_limit(s: &Settings, offset_min: i64) -> u64 {
 /// The HTTP client for these settings.
 fn build_client(s: &Settings, creds: &CredStore) -> Result<Client, String> {
     let password = creds.get(PROXY_KEY).map(|l| l.password).unwrap_or_default();
-    net::client(&s.proxy, &password, USER_AGENT, Duration::from_secs(20))
+    net::download_client(&s.proxy, &password, USER_AGENT, Duration::from_secs(20))
 }
 
 fn clamp_settings(s: &mut Settings) {

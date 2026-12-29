@@ -90,7 +90,9 @@ pub(crate) fn with_referer(headers: &[(String, String)], page: &str) -> Vec<(Str
 
 async fn fetch_page(mgr: &DownloadManager, url: &str, headers: &[(String, String)]) -> Result<(String, Url), String> {
     let parsed = Url::parse(url.trim()).map_err(|e| format!("Invalid URL: {e}"))?;
-    let resp = tokio::time::timeout(PAGE_TIMEOUT, with_headers(mgr.client().get(parsed), headers).send())
+    let client = mgr.client();
+    let sent = super::net::send_get(&client, &parsed, |req| with_headers(req, headers));
+    let resp = tokio::time::timeout(PAGE_TIMEOUT, sent)
         .await
         .map_err(|_| "The server did not answer".to_string())?
         .map_err(|e| format!("Could not connect: {}", describe(&e)))?;
@@ -495,6 +497,12 @@ impl DownloadManager {
                 name = n;
             }
         }
+        // such a server's download goes straight to where the address leads,
+        // so that nothing redirects it on the way (see `net::get`)
+        let url = match Url::parse(&url) {
+            Ok(u) if super::net::browser_shaped(&u) => p.final_url.clone(),
+            _ => url,
+        };
         let (category, dir) = self.resolve(&name);
         GrabFile {
             url,
