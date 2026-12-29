@@ -78,7 +78,8 @@ The panel at the bottom shows the selected download. The flow chart plots the la
 
 - Paste an address anywhere in the window, press Ctrl+N, or paste several addresses at once, one per line. "Import from file" adds the links of a .txt file, and you can drop a link or selected text from a browser, or a .txt list, on the window.
 - "Check address" reads the file name, size and type from the server before you start.
-- Copying a link to a file anywhere in Windows (a `.zip`, `.exe`, `.iso`, `.mp4` and so on) or a magnet link brings up the dialog with the address filled in. Turn this off in Settings.
+- "Grab links" is for file hosts, where every address opens a page with one big download button. Paste the addresses of those pages (or the address of a page that lists them) and DownLite opens each one, finds the file behind the button and lists it with its name and size. Tick the files you want, choose one folder for all of them if you like, then start them or keep them for later. If such an address has expired by the time its turn comes, DownLite reads it again from the page. Pages that ask for a captcha, a countdown or a login cannot be read this way.
+- Copying a link to a file anywhere in Windows (a `.zip`, `.exe`, `.iso`, `.mp4` and so on) or a magnet link brings up the dialog with the address filled in. Copying several addresses at once opens the link grabber with them. Turn this off in Settings.
 - The browser extension hands downloads from Chrome, Edge or Brave to the app, together with the cookies and referrer, so downloads behind a login still work.
 
 ### Scheduling and background

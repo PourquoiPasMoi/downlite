@@ -224,6 +224,13 @@ pub(crate) fn on_clipboard_link(app: &AppHandle, dl: bridge::ExternalDownload) {
     let _ = app.emit("external:add", &dl);
 }
 
+/// A list of addresses copied to the clipboard: the link grabber shows what
+/// is behind them, and nothing is added before the person picks.
+pub(crate) fn on_clipboard_links(app: &AppHandle, links: Vec<String>) {
+    show_main(app);
+    let _ = app.emit("external:grab", &links);
+}
+
 /// 1.1.0 renamed the app from "IDM Light" (data in `com.idmlight.app`) to
 /// DownLite. On the first start after the rename, copy the old settings and
 /// download list over and remove the old sign-in entry, so Windows does not
@@ -479,6 +486,10 @@ pub fn run() {
             commands::video_info,
             commands::add_video,
             commands::add_download,
+            clipboard::clipboard_read,
+            clipboard::clipboard_write,
+            commands::grab_link,
+            commands::add_grabbed,
             commands::list_downloads,
             commands::start_download,
             commands::pause_download,

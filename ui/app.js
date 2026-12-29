@@ -3,6 +3,13 @@
 const { invoke } = window.__TAURI__.core;
 const { listen } = window.__TAURI__.event;
 
+// The clipboard is read and written by the app itself, never through the
+// browser engine, which would show its own permission prompt.
+const clip = {
+  read: () => invoke("clipboard_read"),
+  write: (text) => invoke("clipboard_write", { text }),
+};
+
 const api = {
   probe: (url, headers, login) => invoke("probe_url", { url, headers, login }),
   inspectStream: (url, headers, login) => invoke("inspect_stream", { url, headers, login }),
@@ -12,6 +19,8 @@ const api = {
   addVideo: (request) => invoke("add_video", { request }),
   add: (url, fileName, saveDir, start, headers, expectedHash, login) =>
     invoke("add_download", { url, fileName, saveDir, start, headers, expectedHash, login }),
+  grab: (url, headers, follow) => invoke("grab_link", { url, headers, follow }),
+  addGrabbed: (files, saveDir, headers, start) => invoke("add_grabbed", { files, saveDir, headers, start }),
   setLogin: (id, login) => invoke("set_download_login", { id, login }),
   listLogins: () => invoke("list_logins"),
   forgetLogin: (host) => invoke("forget_login", { host }),
@@ -676,7 +685,7 @@ const Checksum = (() => {
     const key = b.closest(".cs-row").dataset.h;
     const value = self.st?.result?.[key];
     if (!value) return;
-    try { await navigator.clipboard.writeText(value); toast(`${NAMES[key]} copied`); } catch { toast("Could not copy"); }
+    try { await clip.write(value); toast(`${NAMES[key]} copied`); } catch { toast("Could not copy"); }
   });
   listen("checksum:update", (e) => {
     if (e.payload.id === self.id) { self.st = e.payload; paint(); }
@@ -753,7 +762,7 @@ const actions = {
   stop: (d) => guard(api.stop(d.id)),
   restart: (d) => guard(api.restart(d.id)),
   limit: () => { const el = $("#d-limit"); el.scrollIntoView({ block: "nearest" }); el.focus(); el.select(); },
-  copy: async (d) => { await navigator.clipboard.writeText(d.url); toast(isTorrent(d) ? "Magnet link copied" : "Address copied"); },
+  copy: async (d) => { await clip.write(d.url); toast(isTorrent(d) ? "Magnet link copied" : "Address copied"); },
   address: (d) => openUrlDialog(d),
   delete: (d) => openDelete(d),
 };
@@ -1216,8 +1225,8 @@ async function openAdd({ url = "", headers = null, fileName = null, fromBrowser 
   addError("");
   if (!url) {
     try {
-      const clip = (await navigator.clipboard.readText()).trim();
-      if (/^https?:\/\/\S+$/i.test(clip) || /^magnet:\?\S+$/i.test(clip)) $("#add-urls").value = clip;
+      const copied = (await clip.read()).trim();
+      if (/^https?:\/\/\S+$/i.test(copied) || /^magnet:\?\S+$/i.test(copied)) $("#add-urls").value = copied;
     } catch { /* clipboard not available */ }
   }
   if (!dlgAdd.open) dlgAdd.showModal();
@@ -1256,7 +1265,7 @@ function resetStream() {
   videoInfo = null;
   $("#add-stream").classList.add("hidden");
   $("#add-video").classList.add("hidden");
-  $("#add-info").classList.remove("stream", "video");
+  $("#add-info").classList.remove("stream", "video", "grabbed");
 }
 function showChoice() {
   const c = streamInfo?.choices[$("#add-quality").selectedIndex] ?? streamInfo?.choices[0];
@@ -1324,12 +1333,22 @@ async function checkLink() {
       // a web page: when there is a video on it, that is what was meant
       const page = probed;
       try { return await checkVideo(urls[0]); } catch { probed = page; }
+      // no video: the page of a file host, with the file behind its download
+      // button, or a page that lists such pages
+      try {
+        const g = await api.grab(urls[0], addHeaders, true);
+        if (g.file) probed = { ...g.file, grabbed: true };
+        else if (g.links.length) probed = { ...page, links: g.links.length };
+      } catch { /* it stays a page */ }
     }
     $("#add-name").value = probed.fileName;
     $("#add-dir").value = probed.suggestedDir;
-    $("#add-meta").textContent =
-      `${probed.totalSize != null ? fmtBytes(probed.totalSize) : "Unknown size"} · ` +
-      `${probed.category} · ${probed.resumable ? "resumable, multiple connections" : "not resumable, one connection"}`;
+    $("#add-meta").textContent = probed.links
+      ? `Web page with ${probed.links} link${probed.links === 1 ? "" : "s"} that may lead to files · press Grab links to choose among them`
+      : `${probed.totalSize != null ? fmtBytes(probed.totalSize) : "Unknown size"} · ` +
+        `${probed.category} · ${probed.resumable ? "resumable, multiple connections" : "not resumable, one connection"}` +
+        (probed.grabbed ? " · found behind the download button of the page" : "");
+    $("#add-info").classList.toggle("grabbed", !!probed.grabbed);
     $("#add-info").classList.remove("hidden");
     return probed;
   } catch (e) {
@@ -1515,6 +1534,9 @@ async function submitAdd(start) {
       }), addLogin);
       state.selected = made[0].id;
       if (made.length > 1) toast("Saved as two files: the video, and its sound next to it");
+    } else if (urls.length === 1 && probed?.grabbed) {
+      const made = await api.addGrabbed([{ ...probed, fileName: $("#add-name").value }], $("#add-dir").value, addHeaders ?? [], start);
+      state.selected = made[0].id;
     } else if (urls.length === 1 && probed && !probed.torrent) {
       const hash = $("#add-hash").value.trim() || null;
       const d = await withLogin((login) => api.add(urls[0], $("#add-name").value, $("#add-dir").value, start, addHeaders, hash, login), addLogin);
@@ -1534,6 +1556,14 @@ async function submitAdd(start) {
           continue;
         }
         try {
+          // the page of a file host: the file behind its download button
+          let g = null;
+          try { g = await api.grab(u, addHeaders, false); } catch { /* the plain way below says what is wrong */ }
+          if (g?.file?.page) {
+            state.selected = (await api.addGrabbed([g.file], null, addHeaders ?? [], start))[0].id;
+            continue;
+          }
+          if (g && !g.file) throw "A web page with no download button DownLite can follow. Press Grab links to look for files it links to";
           // a login typed for one address is kept by the engine for the rest of that server's addresses
           const d = await withLogin((login) => api.add(u, null, null, start, addHeaders, null, login));
           state.selected = d.id;
@@ -1555,6 +1585,148 @@ async function submitAdd(start) {
   }
   await refresh();
 }
+// ---------- link grabber ----------
+// Page addresses go in, files come out: every address is opened, and the
+// file behind its download button is listed with its name and size. A page
+// that only lists other pages has those opened too. Nothing is added until
+// the person has picked.
+const Grab = (() => {
+  const dlg = $("#dlg-grab"), list = $("#grab-list");
+  const AT_ONCE = 4;
+  let rows = [], headers = null, run = 0, busy = 0, next = 0;
+  const host = (u) => { try { return new URL(u).host.replace(/^www\./, ""); } catch { return ""; } };
+  const picked = () => rows.filter((r) => r.file && r.selected);
+  function paint(r) {
+    const el = r.el;
+    el.className = `frow grab-row g-${r.file ? "file" : r.state}`;
+    const box = el.querySelector("input");
+    box.disabled = !r.file;
+    box.checked = !!r.file && r.selected;
+    setTitle(el, r.file ? `${r.file.fileName}\n${r.source}` : r.error ? `${r.source}\n${r.error}` : r.source);
+    setHTML(el.querySelector(".fname"), r.file
+      ? `${esc(r.file.fileName)} <span class="fdir">${esc(host(r.source))}</span>`
+      : esc(r.source));
+    setText(el.querySelector(".gstate"), r.file
+      ? (r.file.totalSize != null ? fmtBytes(r.file.totalSize) : "Unknown size")
+      : { wait: "Waiting", checking: "Checking", none: "No file found", page: `Page with ${r.count} link${r.count === 1 ? "" : "s"}`, error: r.error }[r.state]);
+  }
+  function add(source, depth) {
+    if (rows.some((r) => r.source === source)) return;
+    const el = document.createElement("label");
+    el.setAttribute("role", "listitem");
+    el.innerHTML = `<input type="checkbox" /><span class="fname"></span><span class="mono gstate"></span>`;
+    const r = { source, depth, state: "wait", selected: true, el };
+    el.querySelector("input").addEventListener("change", (e) => { r.selected = e.target.checked; summary(); });
+    rows.push(r);
+    list.append(el);
+    paint(r);
+  }
+  function summary() {
+    const files = rows.filter((r) => r.file), sel = picked();
+    const left = rows.filter((r) => r.state === "wait" || r.state === "checking").length;
+    const size = sel.reduce((n, r) => n + (r.file.totalSize || 0), 0);
+    setText($("#grab-sum"), [
+      files.length ? `${sel.length} of ${files.length} file${files.length === 1 ? "" : "s"}` : left ? "" : "No files found",
+      size ? fmtBytes(size) : "",
+      left ? `checking ${left} more` : "",
+    ].filter(Boolean).join(" · "));
+    const all = $("#grab-all");
+    all.disabled = !files.length;
+    all.checked = !!files.length && sel.length === files.length;
+    all.indeterminate = sel.length > 0 && sel.length < files.length;
+    for (const b of ["#grab-start", "#grab-later"]) $(b).disabled = !sel.length;
+  }
+  async function check(r, mine) {
+    r.state = "checking";
+    paint(r);
+    try {
+      const g = await api.grab(r.source, headers, r.depth === 0);
+      if (mine !== run) return;
+      if (g.file) {
+        r.file = g.file;
+        r.state = "file";
+      } else if (g.links.length) {
+        r.state = "page";
+        r.count = g.links.length;
+        for (const l of g.links) add(l, r.depth + 1);
+      } else r.state = "none";
+    } catch (e) {
+      if (mine !== run) return;
+      r.state = "error";
+      r.error = String(e).split("\u001f")[0];
+    }
+    paint(r);
+  }
+  // a few addresses at a time, in the order of the list
+  function pump(mine) {
+    while (mine === run && busy < AT_ONCE && next < rows.length) {
+      const r = rows[next++];
+      busy++;
+      check(r, mine).finally(() => {
+        if (mine !== run) return;
+        busy--;
+        summary();
+        pump(mine);
+      });
+    }
+    summary();
+  }
+  function open(urls, hdrs = null) {
+    run++;
+    rows = [];
+    headers = hdrs;
+    busy = 0;
+    next = 0;
+    list.replaceChildren();
+    $("#grab-dir").value = "";
+    showError("");
+    setText($("#grab-sub"), "DownLite opens every address and lists the file behind its download button. Pick the files you want.");
+    for (const u of urls) add(u, 0);
+    if (!dlg.open) dlg.showModal();
+    pump(run);
+  }
+  function showError(msg) {
+    $("#grab-error").textContent = msg || "";
+    $("#grab-error").classList.toggle("hidden", !msg);
+  }
+  async function submit(start) {
+    const files = picked().map((r) => r.file);
+    if (!files.length) return;
+    for (const b of ["#grab-start", "#grab-later"]) $(b).disabled = true;
+    try {
+      const made = await api.addGrabbed(files, $("#grab-dir").value.trim() || null, headers ?? [], start);
+      if (made.length) state.selected = made[0].id;
+      dlg.close();
+      toast(`${made.length} download${made.length === 1 ? "" : "s"} ${start ? "added" : "added, stopped"}`);
+      await refresh();
+    } catch (e) {
+      showError(String(e));
+      summary();
+    }
+  }
+  $("#grab-all").addEventListener("change", (e) => {
+    for (const r of rows) if (r.file) { r.selected = e.target.checked; paint(r); }
+    summary();
+  });
+  $("#grab-cancel").onclick = () => dlg.close();
+  dlg.addEventListener("close", () => { run++; }); // answers still on their way are dropped
+  $("#grab-start").onclick = () => submit(true);
+  $("#grab-later").onclick = () => submit(false);
+  return { open };
+})();
+$("#add-grab").onclick = () => {
+  const urls = [...new Set(urlsFromBox().filter((u) => /^https?:\/\//i.test(u) && !isTorrentSource(u)))];
+  if (!urls.length) return addError("Paste the addresses of the pages first, one per line");
+  const hdrs = addHeaders;
+  dlgAdd.close();
+  Grab.open(urls, hdrs);
+};
+// A list of addresses was copied somewhere in Windows.
+listen("external:grab", (e) => {
+  if (document.querySelector("dialog[open]")) return;
+  Grab.open(e.payload);
+});
+
 $("#add-start").onclick = () => submitAdd(true);
 $("#add-later").onclick = () => submitAdd(false);
 
@@ -2280,6 +2452,19 @@ document.addEventListener("click", async (e) => {
   } finally { btn.disabled = false; }
 });
 // ---------- keyboard ----------
+// Nothing of the browser engine underneath shows through: not its right-click
+// menu (text fields keep theirs, for cut, copy and paste), and not what its
+// keys open (reload, print, its find bar, its downloads list, caret browsing).
+document.addEventListener("contextmenu", (e) => {
+  if (!e.target.closest?.("input, textarea")) e.preventDefault();
+});
+document.addEventListener("keydown", (e) => {
+  const k = e.key.toLowerCase();
+  const ctrl = e.ctrlKey && !e.altKey;
+  if (["f3", "f5", "f7", "f12"].includes(k) || (ctrl && ["r", "p", "g", "j", "u", "o", "s", "h"].includes(k)) || (ctrl && e.shiftKey && ["i", "j", "c", "delete"].includes(k))) {
+    e.preventDefault();
+  }
+}, true);
 document.addEventListener("keydown", (e) => {
   // Ctrl+F is ours, not the browser's find bar
   if (e.ctrlKey && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "f") {
@@ -2728,10 +2913,10 @@ const Ext = (() => {
     } else if (b.dataset.open) {
       guard(api.openBrowserExt(b.dataset.open));
     } else if (b.dataset.copy) {
-      await navigator.clipboard.writeText(b.dataset.copy);
+      await clip.write(b.dataset.copy);
       toast(`${b.dataset.copy} copied, paste it in the address bar`);
     } else if (b.dataset.copyPath) {
-      await navigator.clipboard.writeText(info?.folder || "");
+      await clip.write(info?.folder || "");
       toast("Folder path copied");
     }
   });

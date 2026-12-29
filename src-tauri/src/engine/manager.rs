@@ -94,6 +94,8 @@ pub struct AddOptions {
     pub expected_hash: Option<String>,
     /// The login typed in the prompt, when the server asked for one.
     pub login: Option<LoginInput>,
+    /// The page the address was found on, see `DownloadRecord::page`.
+    pub page: Option<String>,
 }
 
 /// Separates the parts of an error that asks for a login: the sentence for
@@ -279,7 +281,10 @@ impl DownloadManager {
     /// Is this address already in the list (any state)?
     pub fn has_url(&self, url: &str) -> bool {
         let url = url.trim();
-        self.jobs.lock().unwrap().values().any(|j| j.rec.lock().unwrap().url == url)
+        self.jobs.lock().unwrap().values().any(|j| {
+            let r = j.rec.lock().unwrap();
+            r.url == url || r.page.as_deref() == Some(url)
+        })
     }
 
     pub fn get(&self, id: &str) -> Option<DownloadView> {
@@ -395,7 +400,7 @@ impl DownloadManager {
     /// try the one typed in the prompt, else the one known for that server; if
     /// there is none, or it is refused, the error carries what the prompt needs.
     /// Returns the probe and, when a login was used, the server it belongs to.
-    async fn probe_login(
+    pub(crate) async fn probe_login(
         &self,
         url: &str,
         headers: &[(String, String)],
@@ -443,7 +448,7 @@ impl DownloadManager {
     }
 
     /// Category of a file and the folder it is saved in by default.
-    fn resolve(&self, file_name: &str) -> (String, PathBuf) {
+    pub(crate) fn resolve(&self, file_name: &str) -> (String, PathBuf) {
         let s = self.settings.lock().unwrap();
         let (name, folder) = match classify(&s.categories, file_name) {
             Some(c) => (c.name.clone(), c.folder.clone()),
@@ -483,6 +488,11 @@ impl DownloadManager {
                     .1,
             ),
             None => None,
+        };
+        let page = opts.page.as_deref().map(str::trim).filter(|p| !p.is_empty()).map(str::to_string);
+        let headers = match &page {
+            Some(p) => super::grab::with_referer(&headers, p),
+            None => headers,
         };
         let (p, auth_host) = self.probe_login(&url, &headers, opts.login.as_ref()).await?;
         if let (Some(l), Some(key)) = (opts.login.as_ref(), auth_host.as_deref()) {
@@ -532,6 +542,7 @@ impl DownloadManager {
                 speed_limit_kbps: 0,
                 auth_host,
                 stream: None,
+                page,
             };
             let job = Job::new(rec.clone());
             jobs.insert(rec.id.clone(), job.clone());
@@ -544,6 +555,73 @@ impl DownloadManager {
             self.pump();
         }
         Ok(view_of(&job))
+    }
+
+    /// Add files the link grabber already asked the server about, in their
+    /// order, without asking again. `save_dir`: one folder for all of them,
+    /// else each goes to the folder of its category.
+    pub fn add_grabbed(
+        self: &Arc<Self>,
+        files: Vec<super::grab::GrabFile>,
+        save_dir: Option<String>,
+        headers: Vec<(String, String)>,
+        start: bool,
+    ) -> Vec<DownloadView> {
+        let one_dir = save_dir.map(|d| d.trim().to_string()).filter(|d| !d.is_empty()).map(PathBuf::from);
+        let mut made = Vec::new();
+        {
+            let mut jobs = self.jobs.lock().unwrap();
+            let base = now_ms();
+            for (i, f) in files.into_iter().enumerate() {
+                let name = sanitize_filename(f.file_name.trim());
+                let (category, default_dir) = self.resolve(&name);
+                let dir = one_dir.clone().unwrap_or(default_dir);
+                let taken: Vec<String> = jobs
+                    .values()
+                    .filter_map(|j| {
+                        let r = j.rec.lock().unwrap();
+                        (r.status != Status::Completed && same_dir(Path::new(&r.save_dir), &dir))
+                            .then(|| r.file_name.clone())
+                    })
+                    .collect();
+                let page = f.page.filter(|p| !p.trim().is_empty());
+                let rec = DownloadRecord {
+                    id: uuid::Uuid::new_v4().to_string(),
+                    url: f.url.trim().to_string(),
+                    headers: match &page {
+                        Some(p) => super::grab::with_referer(&headers, p),
+                        None => headers.clone(),
+                    },
+                    file_name: unique_name(&dir, &name, &taken),
+                    save_dir: dir.to_string_lossy().to_string(),
+                    total_size: f.total_size,
+                    resumable: f.resumable,
+                    segments: Vec::new(),
+                    status: if start { Status::Queued } else { Status::Paused },
+                    error: None,
+                    category,
+                    // the queue runs oldest first: keep the order of the list
+                    created_at: base + i as u64,
+                    completed_at: None,
+                    expected_hash: None,
+                    hash_ok: None,
+                    resume: false,
+                    speed_limit_kbps: 0,
+                    auth_host: None,
+                    stream: None,
+                    page,
+                };
+                let job = Job::new(rec.clone());
+                jobs.insert(rec.id.clone(), job.clone());
+                made.push(job);
+            }
+        }
+        self.changed();
+        self.save_records();
+        if start {
+            self.pump();
+        }
+        made.iter().map(|j| view_of(j)).collect()
     }
 
     pub fn start(self: &Arc<Self>, id: &str) -> Result<(), String> {

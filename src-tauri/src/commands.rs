@@ -5,6 +5,7 @@ use std::sync::Arc;
 use tauri::{AppHandle, State};
 use tauri_plugin_opener::OpenerExt;
 
+use crate::engine::grab::{GrabFile, Grabbed};
 use crate::engine::manager::{AddOptions, ChecksumState, StreamInfo, StreamRequest, VideoInfo, VideoRequest};
 use crate::engine::model::{DownloadView, LoginInput, ProbeInfo, Settings};
 use crate::engine::DownloadManager;
@@ -90,9 +91,33 @@ pub async fn add_download(
     login: Option<LoginInput>,
 ) -> Result<DownloadView, String> {
     let mgr: Arc<DownloadManager> = mgr.inner().clone();
-    let opts = AddOptions { expected_hash, login };
+    let opts = AddOptions { expected_hash, login, page: None };
     mgr.add_with(url, file_name, save_dir, start.unwrap_or(true), headers.unwrap_or_default(), opts)
         .await
+}
+
+/// Look behind an address for the link grabber: the file it is, the file
+/// behind its page's download button, or the links on the page.
+#[tauri::command]
+pub async fn grab_link(
+    mgr: Mgr<'_>,
+    url: String,
+    headers: Option<Vec<(String, String)>>,
+    follow: Option<bool>,
+) -> Result<Grabbed, String> {
+    mgr.grab(&url, &headers.unwrap_or_default(), follow.unwrap_or(false)).await
+}
+
+/// Add the files the link grabber found.
+#[tauri::command]
+pub fn add_grabbed(
+    mgr: Mgr<'_>,
+    files: Vec<GrabFile>,
+    save_dir: Option<String>,
+    headers: Option<Vec<(String, String)>>,
+    start: Option<bool>,
+) -> Vec<DownloadView> {
+    mgr.inner().add_grabbed(files, save_dir, headers.unwrap_or_default(), start.unwrap_or(true))
 }
 
 #[tauri::command]

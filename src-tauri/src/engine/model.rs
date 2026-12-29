@@ -89,6 +89,11 @@ pub struct DownloadRecord {
     /// of parts instead of range requests on one file.
     #[serde(default)]
     pub stream: Option<StreamTask>,
+    /// The web page this file was found on (the page of a file host, with its
+    /// download button). When the address stops answering, it is read again
+    /// from this page.
+    #[serde(default)]
+    pub page: Option<String>,
 }
 
 /// What makes a download a stream rather than one file.

@@ -393,6 +393,7 @@
       <div class="add-tools">
         <button type="button" id="add-torrent-file" class="btn ghost small-btn" title="Add a .torrent file from your computer"><svg class="i"><use href="#i-magnet"/></svg>Torrent file</button>
         <button type="button" id="add-import" class="btn ghost small-btn" title="Add the links in a text file, one per line"><svg class="i"><use href="#i-doc"/></svg>Import from file</button>
+        <button type="button" id="add-grab" class="btn ghost small-btn" title="Find the files behind these addresses: a page with a download button, or a page that lists such pages"><svg class="i"><use href="#i-search"/></svg>Grab links</button>
       </div>
       <input type="file" id="add-file" accept=".torrent" multiple hidden />
       <input type="file" id="add-import-file" accept=".txt,.text,.lst,.list,.csv,.url,text/plain" multiple hidden />
@@ -438,6 +439,28 @@
         <span class="grow"></span>
         <button type="button" id="files-cancel" class="btn">Cancel</button>
         <button type="button" id="files-ok" class="btn primary">Download selected</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Link grabber: the files behind pasted page addresses, to pick from -->
+  <dialog id="dlg-grab" class="files-dlg">
+    <form method="dialog">
+      <h2>Grab links</h2>
+      <p class="muted" id="grab-sub"></p>
+      <div class="files-bar">
+        <label class="files-all"><input type="checkbox" id="grab-all" /> All files</label>
+        <span class="grow"></span>
+        <span class="mono muted" id="grab-sum"></span>
+      </div>
+      <div class="files-list" id="grab-list" role="list"></div>
+      <label class="grab-dir">Save to <span class="path-row"><input id="grab-dir" type="text" spellcheck="false" placeholder="Each file in the folder of its category" /><button type="button" class="btn icon-only browse" data-browse title="Choose a folder" aria-label="Choose a folder"><svg class="i"><use href="#i-folder"/></svg></button></span></label>
+      <div id="grab-error" class="error hidden"></div>
+      <div class="actions">
+        <span class="grow"></span>
+        <button type="button" id="grab-cancel" class="btn">Cancel</button>
+        <button type="button" id="grab-later" class="btn">Download later</button>
+        <button type="button" id="grab-start" class="btn primary">Start download</button>
       </div>
     </form>
   </dialog>
@@ -586,7 +609,7 @@
           <div class="set-group">
             <label class="check"><input type="checkbox" id="s-autostart" /> Start with Windows, in the tray</label>
             <label class="check"><input type="checkbox" id="s-tray" /> Keep running in the tray when the window is closed</label>
-            <label class="check"><input type="checkbox" id="s-clip" /> Offer to download file addresses and magnet links I copy</label>
+            <label class="check"><input type="checkbox" id="s-clip" /> Offer to download file addresses, lists of addresses and magnet links I copy</label>
             <label class="check"><input type="checkbox" id="s-notify" /> Notify when a download finishes or fails</label>
           </div>
         </section>

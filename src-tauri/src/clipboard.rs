@@ -38,7 +38,12 @@ pub fn start(app: AppHandle) {
             }
             last_text = text.clone();
             let cats = mgr.settings().categories;
-            if let Some(url) = download_link(&text, &cats) {
+            if let Some(links) = link_list(&text) {
+                // several addresses copied together: the link grabber lists what is behind them
+                if links.iter().any(|l| !mgr.has_url(l)) {
+                    crate::on_clipboard_links(&app, links);
+                }
+            } else if let Some(url) = download_link(&text, &cats) {
                 if !mgr.has_url(&url) {
                     crate::on_clipboard_link(
                         &app,
@@ -80,6 +85,37 @@ fn download_link(text: &str, categories: &[Category]) -> Option<String> {
     classify(categories, &name).map(|_| text.to_string())
 }
 
+/// Two or more http(s) addresses and nothing else: a list of links copied
+/// from a page, one per line.
+fn link_list(text: &str) -> Option<Vec<String>> {
+    if text.len() > 256 * 1024 {
+        return None;
+    }
+    let mut links: Vec<String> = Vec::new();
+    for word in text.split_whitespace() {
+        let url = reqwest::Url::parse(word).ok()?;
+        if !matches!(url.scheme(), "http" | "https") || url.host_str().is_none() {
+            return None;
+        }
+        if !links.iter().any(|l| l == word) {
+            links.push(word.to_string());
+        }
+    }
+    (links.len() >= 2).then_some(links)
+}
+
+/// The text on the clipboard, for the window (empty when there is none).
+#[tauri::command]
+pub fn clipboard_read() -> String {
+    read_text().unwrap_or_default()
+}
+
+/// Put text on the clipboard, for the window's "Copy" buttons.
+#[tauri::command]
+pub fn clipboard_write(text: String) -> Result<(), String> {
+    arboard::Clipboard::new().and_then(|mut c| c.set_text(text)).map_err(|e| e.to_string())
+}
+
 fn read_text() -> Option<String> {
     arboard::Clipboard::new().ok()?.get_text().ok()
 }
@@ -116,5 +152,17 @@ mod tests {
         assert!(download_link("ftp://example.com/a.zip").is_none());
         assert!(download_link("magnet:?xt=urn:btih:abc&dn=x").is_some());
         assert!(download_link("https://example.com/linux.torrent").is_some());
+    }
+
+    #[test]
+    fn a_copied_list_of_addresses() {
+        use super::link_list;
+        let two = link_list("https://host.example/a1#Game.part01.rar\r\nhttps://host.example/b2#Game.part02.rar\n").unwrap();
+        assert_eq!(two, ["https://host.example/a1#Game.part01.rar", "https://host.example/b2#Game.part02.rar"]);
+        assert_eq!(link_list("https://a.example/x https://a.example/x https://a.example/y").unwrap().len(), 2);
+        assert!(link_list("https://host.example/only-one").is_none());
+        assert!(link_list("see https://a.example/x and https://a.example/y").is_none());
+        assert!(link_list("https://a.example/x magnet:?xt=urn:btih:abc").is_none());
+        assert!(link_list("").is_none());
     }
 }

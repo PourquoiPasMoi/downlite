@@ -1,6 +1,7 @@
 pub mod checksum;
 pub mod creds;
 pub mod dash;
+pub mod grab;
 pub mod hls;
 pub mod limiter;
 pub mod manager;

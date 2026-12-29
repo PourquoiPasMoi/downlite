@@ -299,6 +299,7 @@ impl DownloadManager {
                 resume: false,
                 speed_limit_kbps: 0,
                 auth_host: None,
+                page: None,
                 stream: Some(StreamTask {
                     kind: "youtube".into(),
                     source: choice.id.clone(),
@@ -500,6 +501,7 @@ impl DownloadManager {
                     resume: false,
                     speed_limit_kbps: 0,
                     auth_host: auth_host.clone(),
+                    page: None,
                     stream: Some(StreamTask {
                         kind: track.kind.into(),
                         source: track.source.clone(),

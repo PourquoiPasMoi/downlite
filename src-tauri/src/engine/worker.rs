@@ -97,9 +97,18 @@ pub(crate) async fn execute(
         }
         _ => {}
     }
+    // found on a page: its address may have expired since
+    tokio::select! {
+        r = super::grab::refresh(mgr, job) => r?,
+        _ = token.cancelled() => return Err(RunError::permanent("Cancelled")),
+    }
     let (url, headers, part, save_dir, total, resumable, auth_host) = {
         let r = job.rec.lock().unwrap();
-        (r.url.clone(), r.headers.clone(), r.part_path(), r.save_dir.clone(), r.total_size, r.resumable, r.auth_host.clone())
+        let headers = match &r.page {
+            Some(p) => super::grab::with_referer(&r.headers, p),
+            None => r.headers.clone(),
+        };
+        (r.url.clone(), headers, r.part_path(), r.save_dir.clone(), r.total_size, r.resumable, r.auth_host.clone())
     };
     tokio::fs::create_dir_all(&save_dir)
         .await
